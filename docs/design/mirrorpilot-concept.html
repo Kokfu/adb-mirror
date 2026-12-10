@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>DroidPilot — Visual direction (proposal v1)</title>
+<title>MirrorPilot — Visual direction (proposal v1)</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 /* Design tokens — mirror of the proposed src/ui/theme.rs. Font is the Windows system UI font, loaded at runtime (0 bytes added to the binary). */
@@ -198,7 +198,7 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
 </svg>
 
 <div class="doc">
-  <h1>DroidPilot — visual direction</h1>
+  <h1>MirrorPilot — visual direction</h1>
   <p class="lede">Proposal v1 for approval · 2026-12-11. Static, hand-built reference for the native egui implementation: every color, radius and size here maps 1:1 to a token in the proposed <code>src/ui/theme.rs</code>. Device names and numbers mirror the 3 phones on the bench (OPPO A76, Huawei nova 2i, Xiaomi 11T); no metric on these screens is a benchmark claim.</p>
 
   <!-- ===================== 1. BRAND SHEET ===================== -->
@@ -207,7 +207,7 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
     <p><b>Concept — “you are the pilot.”</b> A device outline with a navigation arrow entering its screen: one glyph for <i>mirror</i> (the device), <i>control</i> (the pointer) and <i>automate</i> (the arrow is also a heading). No gradients, no sparkles, no robot. Teal is reserved for <i>live link</i> — online, mirroring, primary action — so color always carries meaning.</p>
     <div class="frame sheet">
       <div class="l">
-        <div class="lockup"><svg width="72" height="72"><use href="#mark"/></svg><div><div class="wm">Droid<span>Pilot</span></div><div class="tag" style="margin-top:8px">Mirror · Control · Automate</div></div></div>
+        <div class="lockup"><svg width="72" height="72"><use href="#mark"/></svg><div><div class="wm">Mirror<span>Pilot</span></div><div class="tag" style="margin-top:8px">Mirror · Control · Automate</div></div></div>
         <div>
           <h5 style="color:var(--slate-400)">Small-size check (rendered from the same SVG)</h5>
           <div class="sizes">
@@ -223,7 +223,7 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
           <h5 style="color:var(--slate-400)">In context — Windows 11 taskbar &amp; tray</h5>
           <div class="taskbar"><i></i><i></i><svg width="24" height="24"><use href="#mark"/></svg><i></i><span style="width:30px"></span><svg width="16" height="16"><use href="#mark"/></svg><span style="font-size:11px;color:#ccc">14:02</span></div>
         </div>
-        <div style="font-size:12.5px;color:var(--slate-300);max-width:440px">Wordmark: Segoe UI Variable Display Bold, −2% tracking; “Pilot” in Teal on dark only — on light, single-color Ink. CLI and MCP identity are always lower-case <code style="color:var(--teal-400)">droidpilot</code>.</div>
+        <div style="font-size:12.5px;color:var(--slate-300);max-width:440px">Wordmark: Segoe UI Variable Display Bold, −2% tracking; “Pilot” in Teal on dark only — on light, single-color Ink. CLI and MCP identity are always lower-case <code style="color:var(--teal-400)">mirrorpilot</code>.</div>
       </div>
       <div class="r">
         <div>
@@ -246,13 +246,13 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
           <div><small>Heading · 15 / 600</small><span style="font-size:15px;font-weight:600">Xiaomi 11T</span></div>
           <div><small>Body · 13 / 400</small><span style="font-size:13px">Click a phone to mirror it.</span></div>
           <div><small>Caption · 11.5 / 400</small><span style="font-size:11.5px;color:var(--l-muted)">Wi-Fi · 192.168.68.128 · Android 14</span></div>
-          <div><small>Mono · 12</small><span style="font:12px var(--mono)">droidpilot status --json</span></div>
+          <div><small>Mono · 12</small><span style="font:12px var(--mono)">mirrorpilot status --json</span></div>
         </div>
         <div>
           <h5>Voice</h5>
           <div class="voice">
             <div class="no">“scrcpy.exe not found. Install scrcpy to mirror screens.”</div>
-            <div class="yes">“DroidPilot needs one more tool to show your phone’s screen. <b>Install it for me</b>”</div>
+            <div class="yes">“MirrorPilot needs one more tool to show your phone’s screen. <b>Install it for me</b>”</div>
             <div class="no">“Sync Control: ON (2 mirrored · 14 actions)”</div>
             <div class="yes">“Controlling 3 phones together — what you do on one happens on all.”</div>
           </div>
@@ -281,7 +281,7 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
     <div class="frame">
       <div class="app">
         <aside class="rail">
-          <div class="brand"><svg width="26" height="26"><use href="#mark"/></svg><b>DroidPilot</b></div>
+          <div class="brand"><svg width="26" height="26"><use href="#mark"/></svg><b>MirrorPilot</b></div>
           <a class="nav on"><svg><use href="#i-phone"/></svg>Devices<span class="count">3</span></a>
           <a class="nav"><svg><use href="#i-sync"/></svg>Group Control</a>
           <a class="nav"><svg><use href="#i-flow"/></svg>Automations<span class="count">4</span></a>
@@ -347,11 +347,11 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
   <!-- ===================== 4. FIRST RUN (light) ===================== -->
   <section class="board">
     <h2>04 · First run — light theme, step 2 of 4</h2>
-    <p>The setup checklist is the empty state, not a modal you dismiss and lose. Step 1 already ran <code>doctor</code> silently and installed tools via WinGet with one click. Step 2 teaches USB debugging with per-brand tabs (the #1 support question in the issue tracker of every scrcpy front-end), while DroidPilot listens for a device in the background and advances by itself.</p>
+    <p>The setup checklist is the empty state, not a modal you dismiss and lose. Step 1 already ran <code>doctor</code> silently and installed tools via WinGet with one click. Step 2 teaches USB debugging with per-brand tabs (the #1 support question in the issue tracker of every scrcpy front-end), while MirrorPilot listens for a device in the background and advances by itself.</p>
     <div class="frame">
       <div class="wizard">
         <aside class="steps">
-          <div class="brand" style="padding:0 4px 18px"><svg width="26" height="26"><use href="#mark"/></svg><b style="font-size:15px">DroidPilot</b></div>
+          <div class="brand" style="padding:0 4px 18px"><svg width="26" height="26"><use href="#mark"/></svg><b style="font-size:15px">MirrorPilot</b></div>
           <div class="step done"><span class="n"><svg width="13" height="13"><use href="#i-check"/></svg></span><div><div class="t">Tools ready</div><div class="d">adb 1.0.41 · scrcpy 4.1 installed</div></div></div>
           <div class="step cur"><span class="n">2</span><div><div class="t">Allow USB debugging</div><div class="d">One-time switch on your phone</div></div></div>
           <div class="step"><span class="n">3</span><div><div class="t">Connect your phone</div><div class="d">USB cable — Wi-Fi comes next</div></div></div>
@@ -362,7 +362,7 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
         <div class="pane">
           <div style="font-size:12px;color:var(--teal-600);font-weight:700;letter-spacing:.06em">STEP 2 OF 4</div>
           <h1>Let your computer talk to your phone</h1>
-          <p class="lead">Android hides this switch so it isn’t turned on by accident. You only do this once per phone. DroidPilot never installs anything on your phone.</p>
+          <p class="lead">Android hides this switch so it isn’t turned on by accident. You only do this once per phone. MirrorPilot never installs anything on your phone.</p>
           <div class="tabs"><span class="on">Xiaomi / Redmi</span><span>Samsung</span><span>OPPO / OnePlus</span><span>Huawei</span><span>Pixel &amp; others</span></div>
           <div class="howto">
             <div class="c"><span class="num">1 · UNLOCK DEVELOPER MODE</span><div class="phone-ill"><svg width="64" height="96" viewBox="0 0 64 96" fill="none" aria-hidden="true"><rect x="4" y="2" width="56" height="92" rx="10" stroke="#0E1525" stroke-width="3"/><rect x="12" y="20" width="40" height="7" rx="2" fill="#DCE3ED"/><rect x="12" y="32" width="40" height="7" rx="2" fill="#0B7A68"/><rect x="12" y="44" width="40" height="7" rx="2" fill="#DCE3ED"/></svg></div><div>Settings → <b>About phone</b> → tap <b>MIUI / OS version</b> 7 times.</div></div>
@@ -378,11 +378,11 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
   <!-- ===================== 5. AI AGENTS (dark) ===================== -->
   <section class="board">
     <h2>05 · AI Agents — the differentiator, with the human always in charge</h2>
-    <p>Answers three questions at a glance: <i>Is an agent connected? What may it do? How do I stop it?</i> Read-only tools stay available; control tools are a separate, explicit permission. <b>Take over</b> is the largest control on the page and also lives in the rail on every page. Copy-ready configs per client, generated with the absolute path of the installed <code>droidpilot.exe</code> so they work even when PATH isn’t refreshed.</p>
+    <p>Answers three questions at a glance: <i>Is an agent connected? What may it do? How do I stop it?</i> Read-only tools stay available; control tools are a separate, explicit permission. <b>Take over</b> is the largest control on the page and also lives in the rail on every page. Copy-ready configs per client, generated with the absolute path of the installed <code>mirrorpilot.exe</code> so they work even when PATH isn’t refreshed.</p>
     <div class="frame">
       <div class="app">
         <aside class="rail">
-          <div class="brand"><svg width="26" height="26"><use href="#mark"/></svg><b>DroidPilot</b></div>
+          <div class="brand"><svg width="26" height="26"><use href="#mark"/></svg><b>MirrorPilot</b></div>
           <a class="nav"><svg><use href="#i-phone"/></svg>Devices<span class="count">3</span></a>
           <a class="nav"><svg><use href="#i-sync"/></svg>Group Control</a>
           <a class="nav"><svg><use href="#i-flow"/></svg>Automations<span class="count">4</span></a>
@@ -396,7 +396,7 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
           </div>
         </aside>
         <div class="main">
-          <div class="topbar"><h3>AI Agents</h3><span class="sub">MCP server · <code>droidpilot mcp</code> · 20 tools</span><div class="grow"></div><span class="pill agent"><span class="dot"></span>1 client connected</span></div>
+          <div class="topbar"><h3>AI Agents</h3><span class="sub">MCP server · <code>mirrorpilot mcp</code> · 20 tools</span><div class="grow"></div><span class="pill agent"><span class="dot"></span>1 client connected</span></div>
           <div class="content">
             <div class="banner">
               <svg width="22" height="22" style="color:var(--sky-400)"><use href="#i-ai"/></svg>
@@ -410,8 +410,8 @@ section.board>p{margin:0 0 16px;max-width:860px;color:#33435F}
                 <p class="hint">Paste into <code>%APPDATA%\Claude\claude_desktop_config.json</code>, then restart Claude Desktop.</p>
 <div class="code"><button class="btn sm copy">Copy</button>{
   <span class="k">"mcpServers"</span>: {
-    <span class="k">"droidpilot"</span>: {
-      <span class="k">"command"</span>: <span class="s">"C:\\Users\\you\\AppData\\Local\\DroidPilot\\droidpilot.exe"</span>,
+    <span class="k">"mirrorpilot"</span>: {
+      <span class="k">"command"</span>: <span class="s">"C:\\Users\\you\\AppData\\Local\\MirrorPilot\\mirrorpilot.exe"</span>,
       <span class="k">"args"</span>: [<span class="s">"mcp"</span>]
     }
   }

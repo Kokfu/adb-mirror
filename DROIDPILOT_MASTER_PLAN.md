@@ -19,11 +19,11 @@
 | 5 | AI & Integrations experience + docs | ⏸ permission model (D4) |
 | 6 | Testing, benchmarks, release prep | ⬜ (baseline captured) |
 
-**Blocking decisions for the owner:** D0 (name), D1 (visual direction), D2 (IA), D4 (agent permission model), D6 (install location). Everything else proceeds on the recommendations below.
+**D0 decided 2026-12-11: MirrorPilot.** Remaining decisions: D1 (visual direction), D2 (IA), D4 (agent permission model), D6 (install location). Everything else proceeds on the recommendations below.
 
 Deliverables so far:
-- `docs/design/droidpilot-concept.html` — brand sheet, IA map, and 3 key screens (Devices · First run · AI Agents), dark + light.
-- `assets/brand/droidpilot-mark.svg` — app mark, validated at 16/20/24/32/48 px on dark and light.
+- `docs/design/mirrorpilot-concept.html` — brand sheet, IA map, and 3 key screens (Devices · First run · AI Agents), dark + light.
+- `assets/brand/mirrorpilot-mark.svg` — app mark, validated at 16/20/24/32/48 px on dark and light.
 - `src/brand.rs` — single source of truth for identity + tested, non-destructive data migration.
 
 ---
@@ -164,7 +164,7 @@ All mockups use “DroidPilot” as briefed; the mark (device + pilot arrow) wor
 | D7 | **Deprecated alias**: ship `adb-mirror.exe` as a thin shim for ≥ 2 minor releases → runs `droidpilot` with identical args/JSON and prints a one-line deprecation notice to **stderr only** (stdout JSON unchanged). MCP clients configured with `"command": "adb-mirror"` keep working. | CLI/MCP backwards compatibility without polluting JSON | ⬜ |
 | D8 | **Keep egui/eframe 0.31 + glow.** No framework change. Enable AccessKit only if measured cost ≤ 300 KB. | Lightweight is the product | ✅ decided |
 | D9 | **Split GUI into modules** before restyling (pure refactor commit, no behavior change). | Reviewable diffs; parallel work | ⬜ |
-| D10 | **Icon pipeline**: `assets/brand/droidpilot-mark.svg` is the master; pre-rendered PNG sizes + multi-size `.ico` committed; embedded into the exe via a `build.rs` resource (build-dependency only); window icon from the same PNG. `install.ps1` stops drawing icons. | Crisp at every size, consistent everywhere | ⬜ |
+| D10 | **Icon pipeline**: `assets/brand/mirrorpilot-mark.svg` is the master; pre-rendered PNG sizes + multi-size `.ico` committed; embedded into the exe via a `build.rs` resource (build-dependency only); window icon from the same PNG. `install.ps1` stops drawing icons. | Crisp at every size, consistent everywhere | ⬜ |
 
 ---
 
@@ -195,8 +195,8 @@ Test matrix (§7), benchmark rerun vs §1.5, README/GUIDE rewrite with measured-
 - ✅ Full repository audit (code, CLI, MCP, sync, automation, installer, CI, docs).
 - ✅ Baseline build/test/clippy + size/RAM/CLI-latency measurements (§1.5).
 - ✅ Competitor research and DroidPilot name-availability check, with alternatives (§1.4, §2).
-- ✅ Brand mark (`assets/brand/droidpilot-mark.svg`), small-size legibility check (16–96 px, dark + light).
-- ✅ Visual-direction concept (`docs/design/droidpilot-concept.html`).
+- ✅ Brand mark (`assets/brand/mirrorpilot-mark.svg`), small-size legibility check (16–96 px, dark + light).
+- ✅ Visual-direction concept (`docs/design/mirrorpilot-concept.html`).
 - ✅ `src/brand.rs`: identity constants + `migrate_legacy_data` with 4 unit tests (fresh install, copy-once & legacy untouched & binaries excluded, never-overwrite, pause carried over).
 
 ## 7. Test plan & results

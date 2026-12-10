@@ -1,0 +1,32 @@
+name: Idea or feature request
+description: Suggest something MirrorPilot should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task, not the solution. "I test our app on 8 phones every morning and…"
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you imagine it working. Mockups or examples from other tools are welcome.
+    validations:
+      required: true
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who would use it?
+      multiple: true
+      options:
+        - Everyday use (one or two phones)
+        - Testing on many phones
+        - Automations / scripting
+        - AI agents
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else? (optional)

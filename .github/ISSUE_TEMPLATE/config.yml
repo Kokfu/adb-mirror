@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setup help (USB debugging, Wi-Fi, "unauthorized")
+    url: https://github.com/Kokfu/adb-mirror/blob/main/GUIDE.md
+    about: Most connection problems are answered in the guide.
+  - name: Report a security problem privately
+    url: https://github.com/Kokfu/adb-mirror/security/advisories/new
+    about: Please don't post security problems as public issues.

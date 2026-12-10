@@ -1,0 +1,573 @@
+//! Built-in pure-Rust Model Context Protocol (MCP) stdio server (`adb-mirror mcp`).
+//!
+//! Speaks JSON-RPC 2.0 over newline-delimited stdin/stdout so AI clients (Claude Desktop,
+//! Cursor, Antigravity, Codex, Windsurf) can inspect and control connected physical Android
+//! devices natively without fragile shell parsing.
+//!
+//! Includes Human-in-the-Loop safety: read/observe tools always work, while mutating tools
+//! check `is_agent_paused()` and return a structured `PAUSED_BY_HUMAN` response when the user
+//! has toggled Human Takeover in the ADB Mirror GUI.
+
+use crate::automation::{detect_foreground_app, load_automations, run_automation};
+use crate::{
+    broadcast_click_text, broadcast_install_apk, broadcast_keyevent, broadcast_launch_app,
+    broadcast_open_url, broadcast_scroll, broadcast_tap_normalized, broadcast_text,
+    broadcast_unlock, capture_screenshot, get_status, inspect_ui_tree, is_agent_paused,
+    list_devices, load_config, read_logcat, run_doctor, start_all, start_mirror, stop_all,
+    stop_mirror,
+};
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "list_devices",
+            "description": "List all connected Android ADB devices with custom aliases, screen sizes, battery levels, transport (USB/Wi-Fi), and live mirroring PIDs.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "get_status",
+            "description": "Get full ADB Mirror status: adb/scrcpy paths, screenshots folder, connected devices, active mirror sessions, and whether agent control is paused by human.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "doctor",
+            "description": "Run diagnostics checking adb, scrcpy, connected/unauthorized devices, and setup recommendations.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "get_ui_tree",
+            "description": "Inspect the live Android UI accessibility hierarchy on a device, returning clickable/labeled elements with text, resource_id, bounds, and center [x, y].",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "serial": { "type": "string", "description": "Device serial (optional if only 1 online device)" }
+                }
+            }
+        },
+        {
+            "name": "capture_screenshot",
+            "description": "Capture a PNG screenshot from a connected Android device and return the saved file path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "serial": { "type": "string", "description": "Device serial (optional if only 1 online device)" },
+                    "out_path": { "type": "string", "description": "Optional output PNG path" }
+                }
+            }
+        },
+        {
+            "name": "current_app",
+            "description": "Detect the currently open foreground Android app/game package name on one or all online devices.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "serial": { "type": "string", "description": "Optional specific device serial" }
+                }
+            }
+        },
+        {
+            "name": "read_logcat",
+            "description": "Read recent Android logcat lines from a device for debugging app crashes or behavior.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "serial": { "type": "string", "description": "Device serial" },
+                    "lines": { "type": "integer", "description": "Number of recent lines (default 80)" }
+                }
+            }
+        },
+        {
+            "name": "list_automations",
+            "description": "List all saved no-code automations available to run.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "start_mirror",
+            "description": "Start scrcpy screen mirroring for a specific device serial or all online devices concurrently (non-blocking).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "serial": { "type": "string", "description": "Specific serial, or omit to mirror all online devices" },
+                    "force": { "type": "boolean", "description": "Restart mirroring if already running" }
+                }
+            }
+        },
+        {
+            "name": "stop_mirror",
+            "description": "Stop active scrcpy mirroring for a specific device serial or all active sessions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "serial": { "type": "string", "description": "Specific serial, or omit to stop all" }
+                }
+            }
+        },
+        {
+            "name": "unlock_devices",
+            "description": "Wake, swipe up, and unlock sleeping/locked Android device(s) using each device's saved Note/PIN (skips safely if already unlocked).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "tap_text",
+            "description": "Size-independent tap: locate a visible button/label in the UI tree on target device(s) and tap its center.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "description": "Visible text or content-desc to tap" },
+                    "exact": { "type": "boolean" },
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "tap_position",
+            "description": "Tap normalized screen coordinates (nx: 0.0..1.0, ny: 0.0..1.0) on target device(s).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["nx", "ny"],
+                "properties": {
+                    "nx": { "type": "number" },
+                    "ny": { "type": "number" },
+                    "landscape": { "type": "boolean" },
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "scroll",
+            "description": "Perform a clean, smooth directional scroll or page-flip ('up', 'down', 'left', 'right') on target device(s).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["direction"],
+                "properties": {
+                    "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "type_text",
+            "description": "Type text into the focused input field on target device(s).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": { "type": "string" },
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "press_key",
+            "description": "Send an Android key event (e.g. HOME, BACK, ENTER, APP_SWITCH, WAKEUP) to target device(s).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["keycode"],
+                "properties": {
+                    "keycode": { "type": "string" },
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "open_url",
+            "description": "Open a URL in Chrome or default browser on target device(s).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string" },
+                    "browser": { "type": "string", "description": "Optional e.g. 'chrome'" },
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "launch_app",
+            "description": "Launch an installed Android app or game by package name on target device(s).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["package"],
+                "properties": {
+                    "package": { "type": "string" },
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "install_apk",
+            "description": "Batch-install a local .apk file onto one or all online Android devices concurrently.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["apk_path"],
+                "properties": {
+                    "apk_path": { "type": "string" },
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "run_automation",
+            "description": "Run a saved no-code automation by name or ID across selected/online devices.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "repeat": { "type": "integer" },
+                    "serials": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        }
+    ])
+}
+
+fn is_mutating_tool(name: &str) -> bool {
+    !matches!(
+        name,
+        "list_devices"
+            | "get_status"
+            | "doctor"
+            | "get_ui_tree"
+            | "capture_screenshot"
+            | "current_app"
+            | "read_logcat"
+            | "list_automations"
+    )
+}
+
+fn extract_serials(args: &Value) -> Result<Vec<String>, String> {
+    if let Some(arr) = args.get("serials").and_then(|v| v.as_array()) {
+        let list: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if !list.is_empty() {
+            return Ok(list);
+        }
+    }
+    if let Some(single) = args.get("serial").and_then(|v| v.as_str()) {
+        if !single.trim().is_empty() {
+            return Ok(vec![single.to_string()]);
+        }
+    }
+    let online: Vec<String> = list_devices()?
+        .into_iter()
+        .filter(|d| d.online)
+        .map(|d| d.serial)
+        .collect();
+    if online.is_empty() {
+        return Err("No online ADB devices found.".to_string());
+    }
+    Ok(online)
+}
+
+fn resolve_single_serial(args: &Value) -> Result<String, String> {
+    if let Some(s) = args.get("serial").and_then(|v| v.as_str()) {
+        if !s.trim().is_empty() {
+            return Ok(s.to_string());
+        }
+    }
+    let online: Vec<String> = list_devices()?
+        .into_iter()
+        .filter(|d| d.online)
+        .map(|d| d.serial)
+        .collect();
+    match online.len() {
+        1 => Ok(online[0].clone()),
+        0 => Err("No online ADB devices found.".to_string()),
+        _ => Err(format!(
+            "Multiple online devices connected ({}); please specify 'serial'.",
+            online.join(", ")
+        )),
+    }
+}
+
+fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
+    if is_mutating_tool(name) && is_agent_paused() {
+        return Err(
+            "PAUSED_BY_HUMAN: Human operator has paused AI agent actions in ADB Mirror GUI. Wait until human resumes control."
+                .to_string(),
+        );
+    }
+
+    match name {
+        "list_devices" => Ok(json!({ "devices": list_devices()? })),
+        "get_status" => Ok(json!({
+            "agent_paused": is_agent_paused(),
+            "status": get_status()?
+        })),
+        "doctor" => Ok(json!(run_doctor())),
+        "get_ui_tree" => {
+            let serial = resolve_single_serial(args)?;
+            let elements = inspect_ui_tree(&serial)?;
+            Ok(json!({ "serial": serial, "count": elements.len(), "elements": elements }))
+        }
+        "capture_screenshot" => {
+            let serial = resolve_single_serial(args)?;
+            let out = args
+                .get("out_path")
+                .and_then(|v| v.as_str())
+                .map(Path::new);
+            let path = capture_screenshot(&serial, out)?;
+            Ok(json!({ "serial": serial, "path": path.display().to_string() }))
+        }
+        "current_app" => {
+            let serials = extract_serials(args)?;
+            let mut rows = Vec::new();
+            for s in serials {
+                let pkg = detect_foreground_app(&s).ok().flatten();
+                rows.push(json!({ "serial": s, "package": pkg }));
+            }
+            Ok(json!({ "devices": rows }))
+        }
+        "read_logcat" => {
+            let serial = resolve_single_serial(args)?;
+            let lines = args
+                .get("lines")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(80) as usize;
+            let text = read_logcat(&serial, lines)?;
+            Ok(json!({ "serial": serial, "logcat": text }))
+        }
+        "list_automations" => Ok(json!({ "automations": load_automations() })),
+        "start_mirror" => {
+            let opts = load_config();
+            let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(serial) = args.get("serial").and_then(|v| v.as_str()) {
+                let res = start_mirror(serial, None, &opts, force)?;
+                Ok(json!(res))
+            } else {
+                let res = start_all(&opts, force)?;
+                Ok(json!({ "results": res }))
+            }
+        }
+        "stop_mirror" => {
+            if let Some(serial) = args.get("serial").and_then(|v| v.as_str()) {
+                Ok(json!(stop_mirror(serial)?))
+            } else {
+                Ok(json!({ "results": stop_all()? }))
+            }
+        }
+        "unlock_devices" => {
+            let serials = extract_serials(args)?;
+            Ok(json!({ "results": broadcast_unlock(&serials, None)? }))
+        }
+        "tap_text" => {
+            let serials = extract_serials(args)?;
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'query'")?;
+            let exact = args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
+            Ok(json!({ "results": broadcast_click_text(&serials, query, exact)? }))
+        }
+        "tap_position" => {
+            let serials = extract_serials(args)?;
+            let nx = args.get("nx").and_then(|v| v.as_f64()).ok_or("Missing 'nx'")? as f32;
+            let ny = args.get("ny").and_then(|v| v.as_f64()).ok_or("Missing 'ny'")? as f32;
+            let landscape = args
+                .get("landscape")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Ok(json!({ "results": broadcast_tap_normalized(&serials, nx, ny, landscape)? }))
+        }
+        "scroll" => {
+            let serials = extract_serials(args)?;
+            let dir = args
+                .get("direction")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'direction'")?;
+            Ok(json!({ "results": broadcast_scroll(&serials, dir, false)? }))
+        }
+        "type_text" => {
+            let serials = extract_serials(args)?;
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'text'")?;
+            Ok(json!({ "results": broadcast_text(&serials, text)? }))
+        }
+        "press_key" => {
+            let serials = extract_serials(args)?;
+            let keycode = args
+                .get("keycode")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'keycode'")?;
+            Ok(json!({ "results": broadcast_keyevent(&serials, keycode)? }))
+        }
+        "open_url" => {
+            let serials = extract_serials(args)?;
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'url'")?;
+            let browser = args.get("browser").and_then(|v| v.as_str());
+            Ok(json!({ "results": broadcast_open_url(&serials, url, browser)? }))
+        }
+        "launch_app" => {
+            let serials = extract_serials(args)?;
+            let package = args
+                .get("package")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'package'")?;
+            Ok(json!({ "results": broadcast_launch_app(&serials, package)? }))
+        }
+        "install_apk" => {
+            let serials = extract_serials(args)?;
+            let apk = args
+                .get("apk_path")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'apk_path'")?;
+            Ok(json!({ "results": broadcast_install_apk(&serials, Path::new(apk))? }))
+        }
+        "run_automation" => {
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'name'")?;
+            let repeat = args.get("repeat").and_then(|v| v.as_u64()).map(|n| n as u32);
+            let list = load_automations();
+            let q = name.trim().to_ascii_lowercase();
+            let auto = list
+                .iter()
+                .find(|a| a.id.to_ascii_lowercase() == q || a.name.to_ascii_lowercase() == q)
+                .or_else(|| list.iter().find(|a| a.name.to_ascii_lowercase().contains(&q)))
+                .ok_or_else(|| format!("Automation '{name}' not found"))?;
+            let serials = extract_serials(args)?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let report = run_automation(auto, &serials, repeat, &cancel, |_, _, _, _| {});
+            Ok(json!(report))
+        }
+        other => Err(format!("Unknown MCP tool '{other}'")),
+    }
+}
+
+pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+
+    // Notifications (no id) do not receive responses
+    if id.is_none() && method.starts_with("notifications/") {
+        return None;
+    }
+
+    let result = match method {
+        "initialize" => json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": {} },
+            "serverInfo": {
+                "name": "adb-mirror",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tool_definitions() }),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or(json!({}));
+            let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match call_tool(tool_name, &args) {
+                Ok(data) => json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&data).unwrap_or_default()
+                    }],
+                    "isError": false
+                }),
+                Err(err) => json!({
+                    "content": [{
+                        "type": "text",
+                        "text": err
+                    }],
+                    "isError": true
+                }),
+            }
+        }
+        _ => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": id.unwrap_or(Value::Null),
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {method}")
+                }
+            }));
+        }
+    };
+
+    Some(json!({
+        "jsonrpc": "2.0",
+        "id": id.unwrap_or(Value::Null),
+        "result": result
+    }))
+}
+
+pub fn run_stdio_server() -> Result<(), String> {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+
+    for line_res in stdin.lock().lines() {
+        let line = line_res.map_err(|e| e.to_string())?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                });
+                let _ = writeln!(stdout, "{err_resp}");
+                let _ = stdout.flush();
+                continue;
+            }
+        };
+        if let Some(resp) = handle_jsonrpc_request(&req) {
+            let _ = writeln!(stdout, "{resp}");
+            let _ = stdout.flush();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_mcp_initialize_and_tools_list() {
+        let init = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }))
+        .unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "adb-mirror");
+
+        let list = handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list"
+        }))
+        .unwrap();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert!(tools.len() >= 18);
+    }
+}

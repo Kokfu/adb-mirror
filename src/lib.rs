@@ -1,4 +1,5 @@
 pub mod automation;
+pub mod mcp;
 pub mod sync;
 
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,8 @@ pub struct DeviceInfo {
     pub transport: Transport,
     pub android_version: Option<String>,
     pub screen_size: Option<(u32, u32)>,
+    pub battery_level: Option<u8>,
+    pub battery_charging: bool,
     pub mirroring: bool,
     pub mirror_pid: Option<u32>,
 }
@@ -223,19 +226,179 @@ pub fn config_path() -> PathBuf {
     app_data_dir().join("config.json")
 }
 
+pub fn agent_pause_path() -> PathBuf {
+    app_data_dir().join("agent_pause.json")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct AgentPauseState {
+    paused: bool,
+    reason: Option<String>,
+}
+
+/// Returns true when the human operator has paused AI agent mutating actions (Human Takeover).
+pub fn is_agent_paused() -> bool {
+    fs::read_to_string(agent_pause_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<AgentPauseState>(&s).ok())
+        .map(|st| st.paused)
+        .unwrap_or(false)
+}
+
+pub fn set_agent_paused(paused: bool, reason: Option<&str>) -> Result<(), String> {
+    let st = AgentPauseState {
+        paused,
+        reason: reason.map(str::to_string),
+    };
+    let json = serde_json::to_string_pretty(&st).map_err(|e| e.to_string())?;
+    atomic_write(&agent_pause_path(), json.as_bytes())
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let val = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for pair in pairs {
+        out.push((val(pair[0])? << 4) | val(pair[1])?);
+    }
+    Some(out)
+}
+
+#[cfg(windows)]
+fn encrypt_note_dpapi(plain: &str) -> String {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    if plain.starts_with("dpapi:") {
+        return plain.to_string();
+    }
+    let bytes = plain.as_bytes();
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    unsafe {
+        let ok = CryptProtectData(
+            &input,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        );
+        if ok != 0 && !output.pbData.is_null() {
+            let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
+            let encoded = format!("dpapi:{}", hex_encode(slice));
+            LocalFree(output.pbData as _);
+            return encoded;
+        }
+    }
+    plain.to_string()
+}
+
+#[cfg(not(windows))]
+fn encrypt_note_dpapi(plain: &str) -> String {
+    plain.to_string()
+}
+
+#[cfg(windows)]
+fn decrypt_note_dpapi(stored: &str) -> String {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let Some(hex_part) = stored.strip_prefix("dpapi:") else {
+        // Backward-compatible with existing plaintext notes
+        return stored.to_string();
+    };
+    let Some(cipher) = hex_decode(hex_part) else {
+        return String::new();
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: cipher.len() as u32,
+        pbData: cipher.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    unsafe {
+        let ok = CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        );
+        if ok != 0 && !output.pbData.is_null() {
+            let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
+            let plain = String::from_utf8_lossy(slice).to_string();
+            LocalFree(output.pbData as _);
+            return plain;
+        }
+    }
+    String::new()
+}
+
+#[cfg(not(windows))]
+fn decrypt_note_dpapi(stored: &str) -> String {
+    stored.to_string()
+}
+
 pub fn sessions_path() -> PathBuf {
     app_data_dir().join("sessions.json")
 }
 
 pub fn load_config() -> MirrorOptions {
-    fs::read_to_string(config_path())
+    let mut cfg: MirrorOptions = fs::read_to_string(config_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for val in cfg.device_notes.values_mut() {
+        *val = decrypt_note_dpapi(val);
+    }
+    cfg
 }
 
 pub fn save_config(opts: &MirrorOptions) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(opts).map_err(|e| e.to_string())?;
+    let mut disk = opts.clone();
+    for val in disk.device_notes.values_mut() {
+        if !val.trim().is_empty() {
+            *val = encrypt_note_dpapi(val);
+        }
+    }
+    let json = serde_json::to_string_pretty(&disk).map_err(|e| e.to_string())?;
     atomic_write(&config_path(), json.as_bytes())
 }
 
@@ -522,11 +685,34 @@ pub fn active_sessions() -> Vec<MirrorSession> {
 struct CachedDeviceProps {
     android_version: Option<String>,
     screen_size: Option<(u32, u32)>,
+    battery_level: Option<u8>,
+    battery_charging: bool,
+    battery_checked_at: Option<std::time::Instant>,
 }
 
 fn device_props_cache() -> &'static Mutex<HashMap<String, CachedDeviceProps>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CachedDeviceProps>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn parse_battery_info(output: &str) -> (Option<u8>, bool) {
+    let mut level = None;
+    let mut charging = false;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("level:") {
+            if let Ok(v) = rest.trim().parse::<u8>() {
+                level = Some(v.min(100));
+            }
+        } else if trimmed == "AC powered: true"
+            || trimmed == "USB powered: true"
+            || trimmed == "Wireless powered: true"
+            || trimmed == "status: 2"
+        {
+            charging = true;
+        }
+    }
+    (level, charging)
 }
 
 fn parse_wm_size(output: &str) -> Option<(u32, u32)> {
@@ -551,43 +737,78 @@ fn parse_wm_size(output: &str) -> Option<(u32, u32)> {
 }
 
 fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
-    if let Ok(guard) = device_props_cache().lock() {
-        if let Some(cached) = guard.get(serial) {
-            if cached.android_version.is_some() && cached.screen_size.is_some() {
-                return cached.clone();
-            }
-        }
+    let existing = device_props_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(serial).cloned())
+        .unwrap_or_default();
+
+    let battery_fresh = existing
+        .battery_checked_at
+        .map(|t| t.elapsed() < Duration::from_secs(15))
+        .unwrap_or(false);
+
+    if existing.android_version.is_some() && existing.screen_size.is_some() && battery_fresh {
+        return existing;
     }
 
-    let ver_out = new_hidden_command(adb)
-        .args(["-s", serial, "shell", "getprop", "ro.build.version.release"])
-        .output()
-        .ok();
-    let android_version = ver_out.and_then(|out| {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(s);
-            }
-        }
-        None
-    });
+    let android_version = if existing.android_version.is_some() {
+        existing.android_version
+    } else {
+        new_hidden_command(adb)
+            .args(["-s", serial, "shell", "getprop", "ro.build.version.release"])
+            .output()
+            .ok()
+            .and_then(|out| {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+                None
+            })
+    };
 
-    let wm_out = new_hidden_command(adb)
-        .args(["-s", serial, "shell", "wm", "size"])
-        .output()
-        .ok();
-    let screen_size = wm_out.and_then(|out| {
-        if out.status.success() {
-            parse_wm_size(&String::from_utf8_lossy(&out.stdout))
-        } else {
-            None
-        }
-    });
+    let screen_size = if existing.screen_size.is_some() {
+        existing.screen_size
+    } else {
+        new_hidden_command(adb)
+            .args(["-s", serial, "shell", "wm", "size"])
+            .output()
+            .ok()
+            .and_then(|out| {
+                if out.status.success() {
+                    parse_wm_size(&String::from_utf8_lossy(&out.stdout))
+                } else {
+                    None
+                }
+            })
+    };
+
+    let (battery_level, battery_charging, battery_checked_at) = if battery_fresh {
+        (
+            existing.battery_level,
+            existing.battery_charging,
+            existing.battery_checked_at,
+        )
+    } else {
+        let (lvl, chg) = new_hidden_command(adb)
+            .args(["-s", serial, "shell", "dumpsys", "battery"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| parse_battery_info(&String::from_utf8_lossy(&out.stdout)))
+            .unwrap_or((existing.battery_level, existing.battery_charging));
+        (lvl, chg, Some(std::time::Instant::now()))
+    };
 
     let props = CachedDeviceProps {
         android_version,
         screen_size,
+        battery_level,
+        battery_charging,
+        battery_checked_at,
     };
 
     if let Ok(mut guard) = device_props_cache().lock() {
@@ -692,6 +913,8 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
             transport,
             android_version: None,
             screen_size: None,
+            battery_level: None,
+            battery_charging: false,
             mirroring: mirror_pid.is_some(),
             mirror_pid,
         });
@@ -714,6 +937,8 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
             if let Some(dev) = devices.get_mut(idx) {
                 dev.android_version = props.android_version;
                 dev.screen_size = props.screen_size;
+                dev.battery_level = props.battery_level;
+                dev.battery_charging = props.battery_charging;
             }
         }
     }
@@ -1913,6 +2138,358 @@ pub fn broadcast_unlock(
     Ok(results)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiElement {
+    pub text: String,
+    pub content_desc: String,
+    pub resource_id: String,
+    pub class_name: String,
+    pub clickable: bool,
+    pub bounds: [u32; 4],
+    pub center: [u32; 2],
+}
+
+pub fn parse_ui_tree(xml: &str) -> Vec<UiElement> {
+    let mut elements = Vec::new();
+    for chunk in xml.split("<node ").skip(1) {
+        let tag_end = chunk.find('>').unwrap_or(chunk.len());
+        let tag = &chunk[..tag_end];
+        let Some(bounds_str) = extract_xml_attr(tag, "bounds") else {
+            continue;
+        };
+        let Some((x1, y1, x2, y2)) = parse_bounds(bounds_str) else {
+            continue;
+        };
+        let text = extract_xml_attr(tag, "text")
+            .map(unescape_xml_attr)
+            .unwrap_or_default();
+        let content_desc = extract_xml_attr(tag, "content-desc")
+            .map(unescape_xml_attr)
+            .unwrap_or_default();
+        let resource_id = extract_xml_attr(tag, "resource-id")
+            .map(unescape_xml_attr)
+            .unwrap_or_default();
+        let class_name = extract_xml_attr(tag, "class")
+            .map(unescape_xml_attr)
+            .unwrap_or_default();
+        let clickable = extract_xml_attr(tag, "clickable") == Some("true");
+
+        if !clickable && text.trim().is_empty() && content_desc.trim().is_empty() {
+            continue;
+        }
+        elements.push(UiElement {
+            text,
+            content_desc,
+            resource_id,
+            class_name,
+            clickable,
+            bounds: [x1, y1, x2, y2],
+            center: [(x1 + x2) / 2, (y1 + y2) / 2],
+        });
+    }
+    elements
+}
+
+pub fn inspect_ui_tree(serial: &str) -> Result<Vec<UiElement>, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let dump = new_hidden_command(&adb)
+        .args([
+            "-s",
+            serial,
+            "shell",
+            "uiautomator dump /data/local/tmp/adb_mirror_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/adb_mirror_ui.xml",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to dump UI tree: {e}"))?;
+    if !dump.status.success() || dump.stdout.is_empty() {
+        return Err("uiautomator dump returned empty XML (is the phone unlocked?)".to_string());
+    }
+    let xml = String::from_utf8_lossy(&dump.stdout);
+    Ok(parse_ui_tree(&xml))
+}
+
+pub fn broadcast_install_apk(
+    serials: &[String],
+    apk_path: &Path,
+) -> Result<Vec<BroadcastResult>, String> {
+    if !apk_path.is_file() {
+        return Err(format!("APK file not found: {}", apk_path.display()));
+    }
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let mut results = Vec::with_capacity(serials.len());
+    thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|serial| {
+                let adb_ref = &adb;
+                scope.spawn(move || {
+                    let out = new_hidden_command(adb_ref)
+                        .args(["-s", serial, "install", "-r", &apk_path.display().to_string()])
+                        .output();
+                    match out {
+                        Ok(o) if o.status.success() => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: true,
+                            message: format!(
+                                "Installed {}",
+                                apk_path
+                                    .file_name()
+                                    .map(|f| f.to_string_lossy().to_string())
+                                    .unwrap_or_default()
+                            ),
+                        },
+                        Ok(o) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: format!(
+                                "{} {}",
+                                String::from_utf8_lossy(&o.stdout).trim(),
+                                String::from_utf8_lossy(&o.stderr).trim()
+                            )
+                            .trim()
+                            .to_string(),
+                        },
+                        Err(e) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: e.to_string(),
+                        },
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            if let Ok(r) = h.join() {
+                results.push(r);
+            }
+        }
+    });
+    Ok(results)
+}
+
+pub fn broadcast_push_file(
+    serials: &[String],
+    local_path: &Path,
+    remote_dir: &str,
+) -> Result<Vec<BroadcastResult>, String> {
+    if !local_path.is_file() {
+        return Err(format!("Local file not found: {}", local_path.display()));
+    }
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let mut results = Vec::with_capacity(serials.len());
+    thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|serial| {
+                let adb_ref = &adb;
+                scope.spawn(move || {
+                    let out = new_hidden_command(adb_ref)
+                        .args([
+                            "-s",
+                            serial,
+                            "push",
+                            &local_path.display().to_string(),
+                            remote_dir,
+                        ])
+                        .output();
+                    match out {
+                        Ok(o) if o.status.success() => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: true,
+                            message: format!("Pushed to {remote_dir}"),
+                        },
+                        Ok(o) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                        },
+                        Err(e) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: e.to_string(),
+                        },
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            if let Ok(r) = h.join() {
+                results.push(r);
+            }
+        }
+    });
+    Ok(results)
+}
+
+pub fn broadcast_stop_app(
+    serials: &[String],
+    package: &str,
+) -> Result<Vec<BroadcastResult>, String> {
+    let pkg = package.trim();
+    if pkg.is_empty() {
+        return Err("Package name cannot be empty.".to_string());
+    }
+    broadcast_shell_input(serials, |_| format!("am force-stop {pkg}"))
+}
+
+pub fn broadcast_clear_app(
+    serials: &[String],
+    package: &str,
+) -> Result<Vec<BroadcastResult>, String> {
+    let pkg = package.trim();
+    if pkg.is_empty() {
+        return Err("Package name cannot be empty.".to_string());
+    }
+    broadcast_shell_input(serials, |_| format!("pm clear {pkg}"))
+}
+
+pub fn read_logcat(serial: &str, lines: usize) -> Result<String, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let out = new_hidden_command(&adb)
+        .args(["-s", serial, "logcat", "-d", "-t", &lines.max(1).to_string()])
+        .output()
+        .map_err(|e| format!("Failed to read logcat: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoctorReport {
+    pub version: String,
+    pub adb_found: bool,
+    pub adb_path: Option<String>,
+    pub adb_version: Option<String>,
+    pub scrcpy_found: bool,
+    pub scrcpy_path: Option<String>,
+    pub scrcpy_version: Option<String>,
+    pub online_devices: usize,
+    pub unauthorized_devices: usize,
+    pub active_mirrors: usize,
+    pub agent_paused: bool,
+    pub recommendations: Vec<String>,
+}
+
+pub fn run_doctor() -> DoctorReport {
+    let adb = find_adb();
+    let scrcpy = find_scrcpy();
+    let adb_version = adb.as_ref().and_then(|p| {
+        new_hidden_command(p)
+            .arg("version")
+            .output()
+            .ok()
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .next()
+                    .map(|s| s.trim().to_string())
+            })
+    });
+    let scrcpy_version = scrcpy.as_ref().and_then(|p| {
+        new_hidden_command(p)
+            .arg("--version")
+            .output()
+            .ok()
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .next()
+                    .map(|s| s.trim().to_string())
+            })
+    });
+    let devices = list_devices().unwrap_or_default();
+    let online_devices = devices.iter().filter(|d| d.online).count();
+    let unauthorized_devices = devices.iter().filter(|d| d.state == "unauthorized").count();
+    let active_mirrors = active_sessions().len();
+    let agent_paused = is_agent_paused();
+
+    let mut recommendations = Vec::new();
+    if adb.is_none() {
+        recommendations.push("Install Android Platform Tools: winget install Google.PlatformTools".to_string());
+    }
+    if scrcpy.is_none() {
+        recommendations.push("Install scrcpy: winget install Genymobile.scrcpy".to_string());
+    }
+    if unauthorized_devices > 0 {
+        recommendations.push("Unlock your phone and accept the 'Allow USB debugging' prompt.".to_string());
+    }
+    if online_devices == 0 && adb.is_some() {
+        recommendations.push("Connect an Android device via USB (with USB Debugging enabled) or Wi-Fi ADB.".to_string());
+    }
+
+    DoctorReport {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        adb_found: adb.is_some(),
+        adb_path: adb.map(|p| p.display().to_string()),
+        adb_version,
+        scrcpy_found: scrcpy.is_some(),
+        scrcpy_path: scrcpy.map(|p| p.display().to_string()),
+        scrcpy_version,
+        online_devices,
+        unauthorized_devices,
+        active_mirrors,
+        agent_paused,
+        recommendations,
+    }
+}
+
+/// Opens a PowerShell window to install missing `scrcpy` + `adb` prerequisites via WinGet.
+#[cfg(windows)]
+pub fn launch_winget_prereq_install() -> Result<(), String> {
+    Command::new("powershell.exe")
+        .args([
+            "-NoExit",
+            "-Command",
+            "winget install -e --id Genymobile.scrcpy --accept-package-agreements --accept-source-agreements; winget install -e --id Google.PlatformTools --accept-package-agreements --accept-source-agreements; Write-Host 'Done! Restart ADB Mirror.' -ForegroundColor Green",
+        ])
+        .spawn()
+        .map_err(|e| format!("Failed to open WinGet installer: {e}"))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn launch_winget_prereq_install() -> Result<(), String> {
+    Err("WinGet installer is Windows-only.".to_string())
+}
+
+/// Single-instance guard for the GUI: returns `true` if this process is the primary instance.
+/// If another `ADB Mirror` GUI is already open, brings that existing window to the foreground
+/// and returns `false` so the duplicate launch can exit cleanly.
+#[cfg(windows)]
+pub fn acquire_single_instance_or_focus() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let mutex_name: Vec<u16> = "Local\\ADB_Mirror_GUI_SingleInstance\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "ADB Mirror\0".encode_utf16().collect();
+
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
+        if !handle.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+            return false;
+        }
+        // Intentionally leak mutex handle for the lifetime of the primary GUI process
+        let _ = handle;
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn acquire_single_instance_or_focus() -> bool {
+    true
+}
+
 pub fn launch_gui_detached() -> Result<(), String> {
     let current = env::current_exe().map_err(|e| e.to_string())?;
     let gui_name = if cfg!(windows) {
@@ -2118,5 +2695,31 @@ mod tests {
             Some("abc123".to_string())
         );
         assert_eq!(extract_pin_from_note("   "), None);
+    }
+
+    #[test]
+    fn test_parse_battery_info() {
+        let sample = "  AC powered: false\n  USB powered: true\n  status: 2\n  level: 78\n";
+        assert_eq!(parse_battery_info(sample), (Some(78), true));
+        let discharging = "  AC powered: false\n  USB powered: false\n  status: 3\n  level: 64\n";
+        assert_eq!(parse_battery_info(discharging), (Some(64), false));
+    }
+
+    #[test]
+    fn test_parse_ui_tree() {
+        let xml = r#"<hierarchy><node text="" clickable="false" bounds="[0,0][1080,2400]" /><node text="Submit" content-desc="" resource-id="com.app:id/btn" class="android.widget.Button" clickable="true" bounds="[100,200][300,280]" /></hierarchy>"#;
+        let nodes = parse_ui_tree(xml);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].text, "Submit");
+        assert_eq!(nodes[0].center, [200, 240]);
+    }
+
+    #[test]
+    fn test_dpapi_note_roundtrip() {
+        let enc = encrypt_note_dpapi("secret-1234");
+        let dec = decrypt_note_dpapi(&enc);
+        assert_eq!(dec, "secret-1234");
+        // Plaintext fallback still works for legacy configs
+        assert_eq!(decrypt_note_dpapi("legacy-pin"), "legacy-pin");
     }
 }

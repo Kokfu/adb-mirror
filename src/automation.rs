@@ -39,6 +39,12 @@ pub enum AutomationStep {
         #[serde(default)]
         exact: bool,
     },
+    IfTextTap {
+        /// Optional popup/banner button: taps if visible on screen, skips cleanly if absent
+        query: String,
+        #[serde(default)]
+        exact: bool,
+    },
     WaitText {
         query: String,
         #[serde(default = "default_wait_timeout")]
@@ -88,6 +94,7 @@ impl AutomationStep {
             AutomationStep::OpenUrl { .. } => "Open Website",
             AutomationStep::LaunchApp { .. } => "Open App / Game",
             AutomationStep::TapText { .. } => "Tap by Text",
+            AutomationStep::IfTextTap { .. } => "If Text -> Tap",
             AutomationStep::WaitText { .. } => "Wait for Text",
             AutomationStep::Scroll { .. } => "Scroll / Page",
             AutomationStep::TapPos { .. } => "Tap Screen %",
@@ -117,6 +124,7 @@ impl AutomationStep {
             }
             AutomationStep::LaunchApp { package } => format!("Launch {package}"),
             AutomationStep::TapText { query, .. } => format!("Tap '{query}'"),
+            AutomationStep::IfTextTap { query, .. } => format!("If '{query}' visible -> Tap"),
             AutomationStep::WaitText {
                 query,
                 timeout_secs,
@@ -166,6 +174,9 @@ pub struct Automation {
     pub description: String,
     #[serde(default = "default_repeat")]
     pub repeat: u32,
+    /// Optional auto-run interval in minutes (0 = manual only)
+    #[serde(default)]
+    pub schedule_mins: u32,
     /// Optional per-automation excluded device serials (unchecked devices in the Run On selector)
     #[serde(default)]
     pub excluded_serials: Vec<String>,
@@ -210,6 +221,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
             name: "Browse Website & Scroll".to_string(),
             description: "Wakes & unlocks phones, opens Wikipedia in Chrome, waits for load, scrolls smoothly, and saves screenshots.".to_string(),
             repeat: 1,
+            schedule_mins: 0,
             excluded_serials: Vec::new(),
             steps: vec![
                 AutomationStep::Unlock { pin: String::new() },
@@ -241,6 +253,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
             name: "Open Google & Screenshot".to_string(),
             description: "Wakes & unlocks phones, opens Google in Chrome, pauses, and captures screenshots.".to_string(),
             repeat: 1,
+            schedule_mins: 0,
             excluded_serials: Vec::new(),
             steps: vec![
                 AutomationStep::Unlock { pin: String::new() },
@@ -257,6 +270,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
             name: "Clean Return Home".to_string(),
             description: "Wakes & unlocks phones, returns to Home screen, and flips cleanly to Page 2 and back.".to_string(),
             repeat: 1,
+            schedule_mins: 0,
             excluded_serials: Vec::new(),
             steps: vec![
                 AutomationStep::Unlock { pin: String::new() },
@@ -429,6 +443,21 @@ pub fn execute_step(serials: &[String], step: &AutomationStep) -> (bool, String)
         AutomationStep::TapText { query, exact } => {
             summarize_broadcast(broadcast_click_text(serials, query, *exact))
         }
+        AutomationStep::IfTextTap { query, exact } => match broadcast_click_text(serials, query, *exact) {
+            Ok(list) => {
+                let tapped = list.iter().filter(|r| r.ok).count();
+                let total = list.len();
+                (
+                    true,
+                    if tapped == 0 {
+                        format!("'{query}' not visible — skipped cleanly on {total} device(s)")
+                    } else {
+                        format!("Tapped '{query}' on {tapped}/{total} device(s)")
+                    },
+                )
+            }
+            Err(e) => (false, e),
+        },
         AutomationStep::WaitText {
             query,
             timeout_secs,

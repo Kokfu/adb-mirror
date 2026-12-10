@@ -46,7 +46,10 @@ Formula: **Total Private RAM ≈ `70 MB` (GUI + `adb`) + `N × 61 MB` (at `1024p
 
 ## Key Features
 
-- **No-Code Visual Automations & Macro Recorder (`Automations` tab)** — Build multi-device workflows without writing a single line of code! Pick which exact phones to run on (**`Run On:`** checkboxes saved per routine), start with **`+ Unlock`** (wakes, swipes up, and automatically enters each phone's saved Note/PIN if locked), add plain-English steps (*Open Website*, *Open App/Game* with 1-click **`Use Open App`** auto-detect & live phone app picker, *Tap by Text*, *Wait for Text*, *Scroll/Page*, *Type*, *Button*, *Wait*, *Screenshot*), or click **`Record`** to capture live actions from any mirrored phone window and replay them (`1x`–`20x` loops).
+- **Built-In MCP Server (`adb-mirror mcp`) + Human Takeover** — Native pure-Rust **Model Context Protocol** stdio server exposing 20 typed tools (`list_devices`, `get_ui_tree`, `capture_screenshot`, `tap_text`, `unlock_devices`, `install_apk`, `read_logcat`, `run_automation`, etc.) for Claude Desktop, Cursor, Antigravity, and Codex — plus a 1-click **`Pause Agents`** toggle in the GUI (`PAUSED_BY_HUMAN`) so AI agents never fight your mouse.
+- **No-Code Visual Automations & Macro Recorder (`Automations` tab)** — Build multi-device workflows without writing a single line of code! Pick which exact phones to run on (**`Run On:`** checkboxes saved per routine), start with **`+ Unlock`** (wakes, swipes up, and automatically enters each phone's DPAPI-encrypted saved Note/PIN if locked), add plain-English steps (*Open Website*, *Open App/Game* with 1-click **`Use Open App`** auto-detect & live phone app picker, *Tap by Text*, *If Text → Tap* conditional popup handler, *Wait for Text*, *Scroll/Page*, *Type*, *Button*, *Wait*, *Screenshot*), set an **`Every: 5m/15m/30m/60m`** interval schedule, **Export/Import JSON**, or click **`Record`** to capture live actions from any mirrored phone window.
+- **Ultra-Fast Multi-Device Sync Control** — Toggle **`Sync Control: ON`** to replicate clicks, swipes, scrolls, Back/Home, and typing across all checked phones via a persistent **`monkey --port` TCP fast-path** (~15–25 ms per tap, with automatic fallback to serial `adb shell` pipes).
+- **Live Device Telemetry, Batch APK Drag-and-Drop & DPAPI Security** — Live **Battery % & charging** badges on cards, **drag-and-drop `.apk` / files** onto the window to batch-install or push to all checked phones concurrently, **Windows DPAPI encryption** (`CryptProtectData`) for saved Notes/PINs, **single-instance window focus**, and 1-click **WinGet setup** if `scrcpy`/`adb` are missing.
 - **1-Click Multi-Device Concurrent Mirroring** — Dedicated non-overlapping `--port` ranges per device prevent tunnel collisions when launching multiple phones at once (`Mirror All` / `Stop All`), with automatic side-by-side window placement and a 1-click **`Tile`** button.
 - **Real-Time Multi-Device Sync Control** — Toggle **`Sync Control: ON`** and click, long-press, drag/swipe, scroll, right-click (Back), middle-click (Home), or type inside **any** synced `scrcpy` window to replicate the exact same action simultaneously across all other checked phones. Uses normalized coordinates (`0.0..1.0 × wm size`), so it works even across mixed screen resolutions.
 - **Custom Phone Names & Masked Private Notes** — Rename any phone (`Rename`) and store a local masked note/PIN beside each device (`Show` / `Hide` / `Copy` / `Edit`, stored strictly locally in `%LOCALAPPDATA%\adb-mirror\config.json`).
@@ -66,7 +69,7 @@ winget install Genymobile.scrcpy Google.PlatformTools
 ```
 
 ### Option 1: Pre-Built Release (Recommended — No Rust Required)
-1. Download **`adb-mirror-v0.5.0-windows-x64.zip`** from the [**Latest Release**](https://github.com/Kokfu/adb-mirror/releases/latest).
+1. Download **`adb-mirror-v0.6.0-windows-x64.zip`** from the [**Latest Release**](https://github.com/Kokfu/adb-mirror/releases/latest).
 2. Extract the zip folder.
 3. Right-click **`install.ps1`** → **Run with PowerShell** (or run in PowerShell):
    ```powershell
@@ -102,7 +105,24 @@ adb-mirror broadcast unlock --json                # Wake, swipe up & unlock phon
 adb-mirror automations --json                     # List saved no-code automations
 adb-mirror run "Browse Website & Scroll" --json   # Run a saved automation across all online devices
 adb-mirror current-app --json                     # Detect currently open app/game package on phones
+adb-mirror doctor --json                          # Check adb, scrcpy, devices & agent lock state
+adb-mirror ui-tree <serial> --json                # Dump clickable/labeled UI elements & bounds
+adb-mirror install-apk app.apk --json             # Batch-install APK onto all online devices
+adb-mirror mcp                                    # Start built-in MCP stdio server for Claude/Cursor/Antigravity
 adb-mirror stop --all --json                      # Stop all active mirror sessions
+```
+
+### Connect to Claude Desktop / Cursor / Antigravity via MCP
+Add to your MCP config JSON:
+```json
+{
+  "mcpServers": {
+    "adb-mirror": {
+      "command": "adb-mirror",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 ---

@@ -1,11 +1,14 @@
 use adb_mirror::automation::{detect_foreground_app, load_automations, run_automation};
+use adb_mirror::mcp::run_stdio_server;
 use adb_mirror::{
-    adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
-    broadcast_launch_app, broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized,
+    adb_connect, adb_disconnect, adb_pair, broadcast_clear_app, broadcast_click_text,
+    broadcast_install_apk, broadcast_keyevent, broadcast_launch_app, broadcast_open_url,
+    broadcast_push_file, broadcast_scroll, broadcast_stop_app, broadcast_swipe_normalized,
     broadcast_tap_normalized, broadcast_text, broadcast_unlock, broadcast_wait_text,
-    capture_screenshot, enable_wireless_adb, get_device_note, get_status, launch_gui_detached,
-    list_devices, load_config, open_screenshots_folder, set_device_alias, set_device_note,
-    start_all, start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
+    capture_screenshot, enable_wireless_adb, get_device_note, get_status, inspect_ui_tree,
+    is_agent_paused, launch_gui_detached, list_devices, load_config, open_screenshots_folder,
+    read_logcat, run_doctor, set_agent_paused, set_device_alias, set_device_note, start_all,
+    start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
@@ -143,6 +146,69 @@ enum Commands {
         /// Specific device serial(s) (defaults to all online devices)
         #[arg(long = "serial")]
         serials: Vec<String>,
+    },
+
+    /// Start the built-in Model Context Protocol (MCP) stdio server for AI clients
+    Mcp,
+
+    /// Run environment and device diagnostics (adb, scrcpy, unauthorized devices, agent lock)
+    Doctor,
+
+    /// Dump clickable/labeled Android UI elements with bounds & center coordinates
+    UiTree {
+        /// Device serial (optional if only 1 online device)
+        serial: Option<String>,
+    },
+
+    /// Batch-install a local .apk file onto one or all online devices concurrently
+    InstallApk {
+        /// Path to the local .apk file
+        apk: PathBuf,
+        /// Specific device serial(s) (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+
+    /// Force-stop an Android app package on one or all online devices
+    StopApp {
+        /// Android package name
+        package: String,
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+
+    /// Clear app data for a package on one or all online devices
+    ClearApp {
+        /// Android package name
+        package: String,
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+
+    /// Push a local file to /sdcard/Download/ (or custom remote dir) on all target devices
+    PushFile {
+        /// Local file path
+        file: PathBuf,
+        /// Remote destination directory on device
+        #[arg(long, default_value = "/sdcard/Download/")]
+        remote: String,
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+
+    /// Read recent Android logcat lines from a device
+    Logcat {
+        /// Device serial (optional if only 1 online device)
+        serial: Option<String>,
+        /// Number of recent lines
+        #[arg(short = 'n', long, default_value_t = 80)]
+        lines: usize,
+    },
+
+    /// Get or set Human Takeover (pause/resume AI agent mutating actions)
+    AgentPause {
+        /// Pass 'on' to pause agents, 'off' to resume, or omit to query state
+        state: Option<String>,
     },
 }
 
@@ -965,6 +1031,232 @@ fn main() -> ExitCode {
             } else {
                 ExitCode::FAILURE
             }
+        }
+
+        Commands::Mcp => match run_stdio_server() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => print_err(cli.json, &e),
+        },
+
+        Commands::Doctor => {
+            let report = run_doctor();
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({ "ok": report.adb_found && report.scrcpy_found, "doctor": report }))
+                        .unwrap()
+                );
+            } else {
+                println!("ADB Mirror v{}", report.version);
+                println!(
+                    "  adb:    {} ({})",
+                    if report.adb_found { "OK" } else { "MISSING" },
+                    report.adb_version.as_deref().unwrap_or("-")
+                );
+                println!(
+                    "  scrcpy: {} ({})",
+                    if report.scrcpy_found { "OK" } else { "MISSING" },
+                    report.scrcpy_version.as_deref().unwrap_or("-")
+                );
+                println!(
+                    "  devices: {} online, {} unauthorized | {} active mirror(s) | agent paused: {}",
+                    report.online_devices,
+                    report.unauthorized_devices,
+                    report.active_mirrors,
+                    report.agent_paused
+                );
+                for rec in &report.recommendations {
+                    println!("  -> {rec}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+
+        Commands::UiTree { serial } => {
+            let resolved = match serial {
+                Some(s) => s,
+                None => match resolve_target_serials(&[]) {
+                    Ok(t) if t.len() == 1 => t[0].clone(),
+                    Ok(_) => return print_err(cli.json, "Multiple online devices connected; specify <serial>."),
+                    Err(e) => return print_err(cli.json, &e),
+                },
+            };
+            match inspect_ui_tree(&resolved) {
+                Ok(elements) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "ok": true,
+                                "serial": resolved,
+                                "count": elements.len(),
+                                "elements": elements
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        for el in &elements {
+                            let label = if !el.text.is_empty() {
+                                &el.text
+                            } else {
+                                &el.content_desc
+                            };
+                            println!(
+                                "[{},{}] clickable={} id={} label=\"{}\"",
+                                el.center[0], el.center[1], el.clickable, el.resource_id, label
+                            );
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => print_err(cli.json, &e),
+            }
+        }
+
+        Commands::InstallApk { apk, serials } => {
+            let targets = match resolve_target_serials(&serials) {
+                Ok(t) => t,
+                Err(e) => return print_err(cli.json, &e),
+            };
+            match broadcast_install_apk(&targets, &apk) {
+                Ok(results) => {
+                    let all_ok = results.iter().all(|r| r.ok);
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({ "ok": all_ok, "results": results }))
+                                .unwrap()
+                        );
+                    } else {
+                        for r in &results {
+                            println!("{}: {}", r.serial, r.message);
+                        }
+                    }
+                    if all_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                }
+                Err(e) => print_err(cli.json, &e),
+            }
+        }
+
+        Commands::StopApp { package, serials } => {
+            let targets = match resolve_target_serials(&serials) {
+                Ok(t) => t,
+                Err(e) => return print_err(cli.json, &e),
+            };
+            match broadcast_stop_app(&targets, &package) {
+                Ok(results) => {
+                    let all_ok = results.iter().all(|r| r.ok);
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({ "ok": all_ok, "results": results }))
+                                .unwrap()
+                        );
+                    } else {
+                        for r in &results {
+                            println!("{}: {}", r.serial, r.message);
+                        }
+                    }
+                    if all_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                }
+                Err(e) => print_err(cli.json, &e),
+            }
+        }
+
+        Commands::ClearApp { package, serials } => {
+            let targets = match resolve_target_serials(&serials) {
+                Ok(t) => t,
+                Err(e) => return print_err(cli.json, &e),
+            };
+            match broadcast_clear_app(&targets, &package) {
+                Ok(results) => {
+                    let all_ok = results.iter().all(|r| r.ok);
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({ "ok": all_ok, "results": results }))
+                                .unwrap()
+                        );
+                    } else {
+                        for r in &results {
+                            println!("{}: {}", r.serial, r.message);
+                        }
+                    }
+                    if all_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                }
+                Err(e) => print_err(cli.json, &e),
+            }
+        }
+
+        Commands::PushFile {
+            file,
+            remote,
+            serials,
+        } => {
+            let targets = match resolve_target_serials(&serials) {
+                Ok(t) => t,
+                Err(e) => return print_err(cli.json, &e),
+            };
+            match broadcast_push_file(&targets, &file, &remote) {
+                Ok(results) => {
+                    let all_ok = results.iter().all(|r| r.ok);
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({ "ok": all_ok, "results": results }))
+                                .unwrap()
+                        );
+                    } else {
+                        for r in &results {
+                            println!("{}: {}", r.serial, r.message);
+                        }
+                    }
+                    if all_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                }
+                Err(e) => print_err(cli.json, &e),
+            }
+        }
+
+        Commands::Logcat { serial, lines } => {
+            let resolved = match serial {
+                Some(s) => s,
+                None => match resolve_target_serials(&[]) {
+                    Ok(t) if t.len() == 1 => t[0].clone(),
+                    Ok(_) => return print_err(cli.json, "Multiple online devices connected; specify <serial>."),
+                    Err(e) => return print_err(cli.json, &e),
+                },
+            };
+            match read_logcat(&resolved, lines) {
+                Ok(text) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({ "ok": true, "serial": resolved, "logcat": text }))
+                                .unwrap()
+                        );
+                    } else {
+                        print!("{text}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => print_err(cli.json, &e),
+            }
+        }
+
+        Commands::AgentPause { state } => {
+            if let Some(st) = state {
+                let pause = matches!(st.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "pause");
+                if let Err(e) = set_agent_paused(pause, Some("CLI toggle")) {
+                    return print_err(cli.json, &e);
+                }
+            }
+            let paused = is_agent_paused();
+            if cli.json {
+                println!("{}", json!({ "ok": true, "agent_paused": paused }));
+            } else {
+                println!("Agent control paused: {paused}");
+            }
+            ExitCode::SUCCESS
         }
     }
 }

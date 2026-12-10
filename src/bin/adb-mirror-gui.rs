@@ -6,15 +6,17 @@ use adb_mirror::automation::{
 };
 use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
-    adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
-    broadcast_scroll, broadcast_unlock, capture_screenshot, enable_wireless_adb, find_adb,
-    find_scrcpy, forget_wifi_host, last_session_disconnected_unexpectedly, list_devices,
-    load_config, open_screenshots_folder, save_config, set_device_alias, set_device_note,
-    start_all, start_mirror, stop_all, stop_mirror, tile_mirror_windows, DeviceInfo, MirrorOptions,
-    Transport,
+    acquire_single_instance_or_focus, adb_connect, adb_disconnect, adb_pair, broadcast_click_text,
+    broadcast_install_apk, broadcast_keyevent, broadcast_push_file, broadcast_scroll,
+    broadcast_unlock, capture_screenshot, enable_wireless_adb, find_adb, find_scrcpy,
+    forget_wifi_host, is_agent_paused, last_session_disconnected_unexpectedly,
+    launch_winget_prereq_install, list_devices, load_config, open_screenshots_folder, save_config,
+    set_agent_paused, set_device_alias, set_device_note, start_all, start_mirror, stop_all,
+    stop_mirror, tile_mirror_windows, DeviceInfo, MirrorOptions, Transport,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -66,6 +68,14 @@ enum WorkerCmd {
         query: String,
     },
     BroadcastUnlock(Vec<String>),
+    BatchInstallApk {
+        serials: Vec<String>,
+        path: PathBuf,
+    },
+    BatchPushFile {
+        serials: Vec<String>,
+        path: PathBuf,
+    },
     LoadPackages(String),
     DetectOpenApp {
         serials: Vec<String>,
@@ -133,6 +143,7 @@ struct MirrorApp {
     revealed_notes: HashSet<String>,
     show_settings: bool,
     show_shortcuts: bool,
+    agent_paused: bool,
     // No-code Automations state
     automations: Vec<Automation>,
     selected_auto_idx: usize,
@@ -141,6 +152,9 @@ struct MirrorApp {
     auto_cancel: Arc<AtomicBool>,
     auto_active_step: Option<(u32, usize, String)>,
     auto_run_logs: Vec<StepExecutionReport>,
+    schedule_last_run: HashMap<String, Instant>,
+    show_import_box: bool,
+    import_json_text: String,
     last_poll: Instant,
     auto_mirrored_once: bool,
     adb_ready: bool,
@@ -442,6 +456,44 @@ impl MirrorApp {
                         };
                         let _ = evt_tx.send(ev);
                     }
+                    WorkerCmd::BatchInstallApk { serials, path } => {
+                        let ev = match broadcast_install_apk(&serials, &path) {
+                            Ok(results) => {
+                                let ok_cnt = results.iter().filter(|r| r.ok).count();
+                                WorkerEvent::Toast {
+                                    ok: ok_cnt == results.len(),
+                                    message: format!(
+                                        "APK installed on {ok_cnt}/{} device(s)",
+                                        results.len()
+                                    ),
+                                }
+                            }
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
+                        };
+                        let _ = evt_tx.send(ev);
+                    }
+                    WorkerCmd::BatchPushFile { serials, path } => {
+                        let ev = match broadcast_push_file(&serials, &path, "/sdcard/Download/") {
+                            Ok(results) => {
+                                let ok_cnt = results.iter().filter(|r| r.ok).count();
+                                WorkerEvent::Toast {
+                                    ok: ok_cnt == results.len(),
+                                    message: format!(
+                                        "Pushed file to /sdcard/Download/ on {ok_cnt}/{} device(s)",
+                                        results.len()
+                                    ),
+                                }
+                            }
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
+                        };
+                        let _ = evt_tx.send(ev);
+                    }
                     WorkerCmd::LoadPackages(serial) => match list_device_packages(&serial) {
                         Ok(pkgs) => {
                             let count = pkgs.len();
@@ -515,6 +567,7 @@ impl MirrorApp {
             revealed_notes: HashSet::new(),
             show_settings: false,
             show_shortcuts: false,
+            agent_paused: is_agent_paused(),
             automations,
             selected_auto_idx: 0,
             installed_packages: Vec::new(),
@@ -522,6 +575,9 @@ impl MirrorApp {
             auto_cancel: Arc::new(AtomicBool::new(false)),
             auto_active_step: None,
             auto_run_logs: Vec::new(),
+            schedule_last_run: HashMap::new(),
+            show_import_box: false,
+            import_json_text: String::new(),
             last_poll: Instant::now(),
             auto_mirrored_once: false,
             adb_ready: find_adb().is_some(),
@@ -820,8 +876,74 @@ impl eframe::App for MirrorApp {
 
         if self.last_poll.elapsed() >= Duration::from_secs(2) {
             self.last_poll = Instant::now();
+            self.agent_paused = is_agent_paused();
             let _ = self.cmd_tx.send(WorkerCmd::Refresh);
         }
+
+        // Handle drag-and-drop APK install or file push onto the ADB Mirror window
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            let targets = self.synced_online_serials();
+            if targets.is_empty() {
+                self.set_toast(false, "Connect at least one online device before dropping files.");
+            } else {
+                for path in dropped {
+                    let is_apk = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("apk"))
+                        .unwrap_or(false);
+                    if is_apk {
+                        self.set_toast(
+                            true,
+                            format!("Installing APK on {} device(s)...", targets.len()),
+                        );
+                        self.send(WorkerCmd::BatchInstallApk {
+                            serials: targets.clone(),
+                            path,
+                        });
+                    } else {
+                        self.set_toast(
+                            true,
+                            format!("Pushing file to {} device(s)...", targets.len()),
+                        );
+                        self.send(WorkerCmd::BatchPushFile {
+                            serials: targets.clone(),
+                            path,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Interval scheduler for scheduled automations (runs automatically while ADB Mirror is open)
+        if !self.auto_running && !self.sync_ctrl.is_recording() {
+            let due_idx = self.automations.iter().enumerate().find_map(|(idx, a)| {
+                if a.schedule_mins == 0 || a.steps.is_empty() {
+                    return None;
+                }
+                let interval = Duration::from_secs(a.schedule_mins as u64 * 60);
+                let elapsed_ok = self
+                    .schedule_last_run
+                    .get(&a.id)
+                    .map(|t| t.elapsed() >= interval)
+                    .unwrap_or(false);
+                if elapsed_ok { Some(idx) } else { None }
+            });
+            if let Some(idx) = due_idx {
+                let id = self.automations[idx].id.clone();
+                self.schedule_last_run.insert(id, Instant::now());
+                self.selected_auto_idx = idx;
+                self.start_selected_automation(ctx);
+            }
+        }
+
         ctx.request_repaint_after(Duration::from_millis(600));
 
         if let Some(ref t) = self.toast {
@@ -1188,7 +1310,7 @@ impl eframe::App for MirrorApp {
                     self.render_automations_tab(ui, ctx);
                     return;
                 }
-                // Missing tool warnings
+                // Missing tool warnings with 1-click guided WinGet installer
                 if !self.adb_ready || !self.scrcpy_ready {
                     egui::Frame::NONE
                         .fill(egui::Color32::from_rgb(69, 24, 30))
@@ -1196,16 +1318,44 @@ impl eframe::App for MirrorApp {
                         .inner_margin(10.0)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let msg = if !self.adb_ready {
-                                "adb.exe not found. Install Android Platform Tools."
-                            } else {
-                                "scrcpy.exe not found. Install via: winget install Genymobile.scrcpy"
-                            };
-                            ui.label(
-                                egui::RichText::new(msg)
-                                    .color(egui::Color32::from_rgb(252, 165, 165))
-                                    .size(12.5),
-                            );
+                            ui.horizontal(|ui| {
+                                let msg = if !self.adb_ready {
+                                    "adb.exe not found. Install Android Platform Tools."
+                                } else {
+                                    "scrcpy.exe not found. Install scrcpy to mirror screens."
+                                };
+                                ui.label(
+                                    egui::RichText::new(msg)
+                                        .color(egui::Color32::from_rgb(252, 165, 165))
+                                        .size(12.5),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("Install via WinGet")
+                                                        .size(11.5)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(egui::Color32::from_rgb(37, 99, 235))
+                                                .corner_radius(5.0),
+                                            )
+                                            .clicked()
+                                        {
+                                            match launch_winget_prereq_install() {
+                                                Ok(()) => self.set_toast(
+                                                    true,
+                                                    "Opened WinGet installer — restart ADB Mirror once finished.",
+                                                ),
+                                                Err(e) => self.set_toast(false, e),
+                                            }
+                                        }
+                                    },
+                                );
+                            });
                         });
                     ui.add_space(8.0);
                 }
@@ -1274,8 +1424,47 @@ impl eframe::App for MirrorApp {
                                 }
                             }
 
-                            // Quick 1-click broadcast buttons for all checked online devices
+                            // Quick 1-click broadcast buttons + Human Takeover (Pause AI Agents)
                             let targets = self.synced_online_serials();
+                            let agent_lbl = if self.agent_paused {
+                                "Agents: PAUSED"
+                            } else {
+                                "Pause Agents"
+                            };
+                            let agent_fill = if self.agent_paused {
+                                egui::Color32::from_rgb(217, 119, 6)
+                            } else {
+                                egui::Color32::from_rgb(45, 55, 72)
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(agent_lbl)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(agent_fill)
+                                    .corner_radius(5.0),
+                                )
+                                .on_hover_text(
+                                    "Human Takeover: pause/resume MCP AI agent mutating actions while you use the phones",
+                                )
+                                .clicked()
+                            {
+                                let next = !self.agent_paused;
+                                if set_agent_paused(next, Some("GUI Human Takeover")).is_ok() {
+                                    self.agent_paused = next;
+                                    self.set_toast(
+                                        true,
+                                        if next {
+                                            "AI agents paused (Human Takeover active)"
+                                        } else {
+                                            "AI agents resumed"
+                                        },
+                                    );
+                                }
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -1789,6 +1978,23 @@ impl eframe::App for MirrorApp {
                                                         egui::Color32::from_rgb(148, 163, 184),
                                                     );
                                                 }
+                                                if let Some(bat) = dev.battery_level {
+                                                    let bat_color = if dev.battery_charging {
+                                                        egui::Color32::from_rgb(56, 189, 248)
+                                                    } else if bat <= 20 {
+                                                        egui::Color32::from_rgb(248, 113, 113)
+                                                    } else if bat <= 45 {
+                                                        egui::Color32::from_rgb(251, 191, 36)
+                                                    } else {
+                                                        egui::Color32::from_rgb(74, 222, 128)
+                                                    };
+                                                    let bat_lbl = if dev.battery_charging {
+                                                        format!("{bat}% +")
+                                                    } else {
+                                                        format!("{bat}%")
+                                                    };
+                                                    badge(ui, &bat_lbl, bat_color);
+                                                }
                                                 if let Some((w, h)) = dev.screen_size {
                                                     ui.label(
                                                         egui::RichText::new(format!("{w}x{h}"))
@@ -2121,6 +2327,7 @@ impl MirrorApp {
                 name: "My Automation".to_string(),
                 description: String::new(),
                 repeat: 1,
+                schedule_mins: 0,
                 excluded_serials: Vec::new(),
                 steps: Vec::new(),
             });
@@ -2164,6 +2371,7 @@ impl MirrorApp {
                     name: format!("Custom Routine {n}"),
                     description: String::new(),
                     repeat: 1,
+                    schedule_mins: 0,
                     excluded_serials: Vec::new(),
                     steps: Vec::new(),
                 });
@@ -2184,6 +2392,31 @@ impl MirrorApp {
                 self.automations.push(cloned);
                 self.selected_auto_idx = self.automations.len() - 1;
                 self.persist_automations();
+            }
+
+            if ui
+                .add_enabled(
+                    !self.auto_running,
+                    egui::Button::new("Export").corner_radius(5.0),
+                )
+                .on_hover_text("Copy this automation as shareable JSON to clipboard")
+                .clicked()
+            {
+                if let Ok(json) = serde_json::to_string_pretty(&self.automations[self.selected_auto_idx]) {
+                    ctx.copy_text(json);
+                    self.set_toast(true, "Copied automation JSON to clipboard");
+                }
+            }
+
+            if ui
+                .add_enabled(
+                    !self.auto_running,
+                    egui::Button::new("Import").corner_radius(5.0),
+                )
+                .on_hover_text("Import a shared automation JSON")
+                .clicked()
+            {
+                self.show_import_box = !self.show_import_box;
             }
 
             if self.automations.len() > 1
@@ -2208,7 +2441,45 @@ impl MirrorApp {
 
         ui.add_space(8.0);
 
-        // Row 2: Selected Routine Header (Name, Repeat, Record, Run/Stop)
+        if self.show_import_box {
+            egui::Frame::NONE
+                .fill(egui::Color32::from_rgb(20, 24, 34))
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    egui::Color32::from_rgb(56, 189, 248),
+                ))
+                .corner_radius(7.0)
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Paste Automation JSON:").size(11.5));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.import_json_text)
+                                .hint_text("{\"id\":..., \"name\":..., \"steps\":[...]}")
+                                .desired_width((ui.available_width() - 140.0).max(160.0)),
+                        );
+                        if ui.button("Import Now").clicked() {
+                            match serde_json::from_str::<Automation>(self.import_json_text.trim()) {
+                                Ok(mut parsed) => {
+                                    parsed.id = format!("auto-{}", now_ms_id());
+                                    let name = parsed.name.clone();
+                                    self.automations.push(parsed);
+                                    self.selected_auto_idx = self.automations.len() - 1;
+                                    self.persist_automations();
+                                    self.import_json_text.clear();
+                                    self.show_import_box = false;
+                                    self.set_toast(true, format!("Imported '{name}'"));
+                                }
+                                Err(e) => self.set_toast(false, format!("Invalid JSON: {e}")),
+                            }
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
+
+        // Row 2: Selected Routine Header (Name, Repeat, Schedule, Record, Run/Stop)
         let mut modified = false;
         let mut want_start_run = false;
         let mut want_stop_run = false;
@@ -2255,6 +2526,38 @@ impl MirrorApp {
                                     .changed()
                                 {
                                     modified = true;
+                                }
+                            }
+                        });
+
+                    ui.label(egui::RichText::new("Every:").size(11.5));
+                    let sched_lbl = if auto.schedule_mins == 0 {
+                        "Off".to_string()
+                    } else {
+                        format!("{}m", auto.schedule_mins)
+                    };
+                    egui::ComboBox::from_id_salt("sched_combo")
+                        .selected_text(sched_lbl)
+                        .width(54.0)
+                        .show_ui(ui, |ui| {
+                            for (mins, lbl) in [
+                                (0u32, "Off"),
+                                (5, "5m"),
+                                (15, "15m"),
+                                (30, "30m"),
+                                (60, "60m"),
+                            ] {
+                                if ui
+                                    .selectable_value(&mut auto.schedule_mins, mins, lbl)
+                                    .changed()
+                                {
+                                    modified = true;
+                                    if mins > 0 {
+                                        self.schedule_last_run
+                                            .insert(auto.id.clone(), Instant::now());
+                                    } else {
+                                        self.schedule_last_run.remove(&auto.id);
+                                    }
                                 }
                             }
                         });
@@ -2501,6 +2804,16 @@ impl MirrorApp {
             {
                 add_step = Some(AutomationStep::TapText {
                     query: "Continue".to_string(),
+                    exact: false,
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ If Text->Tap").corner_radius(5.0))
+                .on_hover_text("Optional conditional tap: taps if visible on screen, skips cleanly if absent (great for popups)")
+                .clicked()
+            {
+                add_step = Some(AutomationStep::IfTextTap {
+                    query: "Skip".to_string(),
                     exact: false,
                 });
             }
@@ -2777,6 +3090,7 @@ fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
             egui::Color32::from_rgb(56, 189, 248)
         }
         AutomationStep::TapText { .. }
+        | AutomationStep::IfTextTap { .. }
         | AutomationStep::TapPos { .. }
         | AutomationStep::TypeText { .. } => egui::Color32::from_rgb(34, 197, 94),
         AutomationStep::Scroll { .. } | AutomationStep::SwipePos { .. } => {
@@ -2876,7 +3190,7 @@ fn render_step_editor(
                     });
             }
         }
-        AutomationStep::TapText { query, exact } => {
+        AutomationStep::TapText { query, exact } | AutomationStep::IfTextTap { query, exact } => {
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(query)
@@ -3089,6 +3403,9 @@ fn make_app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    if !acquire_single_instance_or_focus() {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ADB Mirror")

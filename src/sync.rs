@@ -14,12 +14,13 @@ mod imp {
     use crate::{escape_adb_input_text, find_adb, map_normalized_coords, new_hidden_command};
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
+    use std::net::{SocketAddr, TcpStream};
     use std::process::{Child, ChildStdin, ChildStdout, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
     use std::thread;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
@@ -538,13 +539,151 @@ mod imp {
         }
     }
 
-    fn build_swipe_cmd(
+    /// Ultra-fast Android `monkey --port` TCP backend (~15–25ms taps/swipes vs ~200ms `/system/bin/input`).
+    /// Falls back transparently to `SyncShellConn` if an OEM device blocks `monkey --port`.
+    struct MonkeyConn {
+        serial: String,
+        local_port: u16,
+        child: Child,
+        writer: TcpStream,
+        reader: BufReader<TcpStream>,
+    }
+
+    impl MonkeyConn {
+        fn try_connect(serial: &str) -> Option<Self> {
+            let adb = find_adb()?;
+            let hash: u16 = serial
+                .bytes()
+                .fold(0u16, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u16));
+            let local_port = 28600 + (hash % 300);
+
+            // Kill any stale monkey listener on the phone first
+            let _ = new_hidden_command(&adb)
+                .args(["-s", serial, "shell", "pkill -f 'monkey --port 1080' 2>/dev/null || true"])
+                .output();
+
+            let mut child = new_hidden_command(&adb)
+                .args(["-s", serial, "shell", "monkey", "--port", "1080"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+
+            let fwd = new_hidden_command(&adb)
+                .args([
+                    "-s",
+                    serial,
+                    "forward",
+                    &format!("tcp:{local_port}"),
+                    "tcp:1080",
+                ])
+                .output()
+                .ok()?;
+            if !fwd.status.success() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+
+            let addr: SocketAddr = format!("127.0.0.1:{local_port}").parse().ok()?;
+            for _ in 0..8 {
+                thread::sleep(Duration::from_millis(90));
+                if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+                    if let Ok(read_clone) = stream.try_clone() {
+                        let mut reader = BufReader::new(read_clone);
+                        let mut line = String::new();
+                        if writeln!(stream, "getvar build.model").is_ok()
+                            && stream.flush().is_ok()
+                            && reader.read_line(&mut line).unwrap_or(0) > 0
+                            && line.starts_with("OK")
+                        {
+                            return Some(Self {
+                                serial: serial.to_string(),
+                                local_port,
+                                child,
+                                writer: stream,
+                                reader,
+                            });
+                        }
+                    }
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+
+        fn send_cmd(&mut self, cmd: &str) -> bool {
+            if writeln!(self.writer, "{cmd}").is_err() || self.writer.flush().is_err() {
+                return false;
+            }
+            let mut line = String::new();
+            match self.reader.read_line(&mut line) {
+                Ok(n) if n > 0 => line.starts_with("OK"),
+                _ => false,
+            }
+        }
+
+        fn tap(&mut self, x: u32, y: u32) -> bool {
+            self.send_cmd(&format!("tap {x} {y}"))
+        }
+
+        fn swipe(&mut self, x1: u32, y1: u32, x2: u32, y2: u32, duration_ms: u32) -> bool {
+            let steps = (duration_ms / 22).clamp(6, 16);
+            let step_delay = Duration::from_millis((duration_ms / steps).max(10) as u64);
+            if !self.send_cmd(&format!("touch down {x1} {y1}")) {
+                return false;
+            }
+            for i in 1..steps {
+                thread::sleep(step_delay);
+                let t = i as f32 / steps as f32;
+                let xi = (x1 as f32 + (x2 as f32 - x1 as f32) * t).round() as u32;
+                let yi = (y1 as f32 + (y2 as f32 - y1 as f32) * t).round() as u32;
+                if !self.send_cmd(&format!("touch move {xi} {yi}")) {
+                    return false;
+                }
+            }
+            thread::sleep(step_delay);
+            self.send_cmd(&format!("touch up {x2} {y2}"))
+        }
+
+        fn press_key(&mut self, keycode: &str) -> bool {
+            self.send_cmd(&format!("press {keycode}"))
+        }
+
+        fn type_text(&mut self, text: &str) -> bool {
+            self.send_cmd(&format!("type {text}"))
+        }
+    }
+
+    impl Drop for MonkeyConn {
+        fn drop(&mut self) {
+            let _ = writeln!(self.writer, "quit");
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if let Some(adb) = find_adb() {
+                let _ = new_hidden_command(&adb)
+                    .args([
+                        "-s",
+                        &self.serial,
+                        "forward",
+                        "--remove",
+                        &format!("tcp:{}", self.local_port),
+                    ])
+                    .output();
+            }
+        }
+    }
+
+    fn compute_swipe_coords(
         size: (u32, u32),
         from: (f32, f32),
         to: (f32, f32),
-        duration_ms: u32,
         landscape: bool,
-    ) -> String {
+    ) -> (u32, u32, u32, u32) {
         let (width, height) = size;
         let (nx1, ny1) = from;
         let (nx2, ny2) = to;
@@ -556,13 +695,18 @@ mod imp {
             let dx = x2 as f32 - x1 as f32;
             let dy = y2 as f32 - y1 as f32;
             let px_dist = (dx * dx + dy * dy).sqrt();
-            // Guarantee >= 140px travel so even 720p screens cleanly clear Android touchSlop
             if px_dist > 1.0 && px_dist < 140.0 {
                 let scale = 140.0 / px_dist;
                 let (max_w, max_h) = if landscape {
-                    (width.max(height) as f32 - 1.0, width.min(height) as f32 - 1.0)
+                    (
+                        width.max(height) as f32 - 1.0,
+                        width.min(height) as f32 - 1.0,
+                    )
                 } else {
-                    (width.min(height) as f32 - 1.0, width.max(height) as f32 - 1.0)
+                    (
+                        width.min(height) as f32 - 1.0,
+                        width.max(height) as f32 - 1.0,
+                    )
                 };
                 let mx = (x1 as f32 + x2 as f32) * 0.5;
                 let my = (y1 as f32 + y2 as f32) * 0.5;
@@ -572,46 +716,24 @@ mod imp {
                 y2 = (my + dy * 0.5 * scale).clamp(0.0, max_h).round() as u32;
             }
         }
-        format!("input swipe {x1} {y1} {x2} {y2} {duration_ms}")
+        (x1, y1, x2, y2)
     }
 
-    fn run_device_worker(serial: String, rx: Receiver<DeviceJob>) {
-        let mut conn: Option<SyncShellConn> = SyncShellConn::spawn(&serial);
+    enum FastOrShell {
+        Monkey(MonkeyConn),
+        Shell(SyncShellConn),
+    }
 
-        while let Ok(first_job) = rx.recv() {
-            // Coalesce consecutive queued wheel ticks so fast mouse-wheel flicks become ONE clean,
-            // smooth scroll instead of spawning 6 conflicting swipes or lagging behind.
-            let mut pending_next: Option<DeviceJob> = None;
-            let cmd = match first_job {
-                DeviceJob::Wheel {
-                    width,
-                    height,
-                    mut dir,
-                    landscape,
-                } => {
-                    let mut notches = 1i32;
-                    while let Ok(next) = rx.try_recv() {
-                        match next {
-                            DeviceJob::Wheel { dir: d2, .. } if d2 == dir => {
-                                notches = (notches + 1).min(4);
-                            }
-                            other => {
-                                pending_next = Some(other);
-                                break;
-                            }
-                        }
-                    }
-                    // Scale travel cleanly from 34% (1 notch) up to 58% (fast flick)
-                    let span = (0.34 + (notches - 1) as f32 * 0.08).min(0.58);
-                    let half = span * 0.5;
-                    let (ny1, ny2) = if dir > 0 {
-                        (0.50 - half, 0.50 + half)
-                    } else {
-                        (0.50 + half, 0.50 - half)
-                    };
-                    let _ = &mut dir;
-                    build_swipe_cmd((width, height), (0.50, ny1), (0.50, ny2), 260, landscape)
-                }
+    impl FastOrShell {
+        fn connect(serial: &str) -> Option<Self> {
+            if let Some(m) = MonkeyConn::try_connect(serial) {
+                return Some(Self::Monkey(m));
+            }
+            SyncShellConn::spawn(serial).map(Self::Shell)
+        }
+
+        fn execute(&mut self, job: &DeviceJob, wheel_notches: i32) -> bool {
+            match job {
                 DeviceJob::Tap {
                     width,
                     height,
@@ -619,8 +741,11 @@ mod imp {
                     ny,
                     landscape,
                 } => {
-                    let (x, y) = map_normalized_coords(width, height, nx, ny, landscape);
-                    format!("input tap {x} {y}")
+                    let (x, y) = map_normalized_coords(*width, *height, *nx, *ny, *landscape);
+                    match self {
+                        Self::Monkey(m) => m.tap(x, y),
+                        Self::Shell(s) => s.exec_sync(&format!("input tap {x} {y}")),
+                    }
                 }
                 DeviceJob::Swipe {
                     width,
@@ -631,55 +756,86 @@ mod imp {
                     ny2,
                     duration_ms,
                     landscape,
-                } => build_swipe_cmd((width, height), (nx1, ny1), (nx2, ny2), duration_ms, landscape),
-                DeviceJob::Key(kc) => format!("input keyevent {kc}"),
-                DeviceJob::Text(txt) => format!("input text {}", escape_adb_input_text(&txt)),
-            };
+                } => {
+                    let (x1, y1, x2, y2) =
+                        compute_swipe_coords((*width, *height), (*nx1, *ny1), (*nx2, *ny2), *landscape);
+                    match self {
+                        Self::Monkey(m) => m.swipe(x1, y1, x2, y2, *duration_ms),
+                        Self::Shell(s) => {
+                            s.exec_sync(&format!("input swipe {x1} {y1} {x2} {y2} {duration_ms}"))
+                        }
+                    }
+                }
+                DeviceJob::Wheel {
+                    width,
+                    height,
+                    dir,
+                    landscape,
+                } => {
+                    let span = (0.34 + (wheel_notches - 1).max(0) as f32 * 0.08).min(0.58);
+                    let half = span * 0.5;
+                    let (ny1, ny2) = if *dir > 0 {
+                        (0.50 - half, 0.50 + half)
+                    } else {
+                        (0.50 + half, 0.50 - half)
+                    };
+                    let (x1, y1, x2, y2) =
+                        compute_swipe_coords((*width, *height), (0.50, ny1), (0.50, ny2), *landscape);
+                    match self {
+                        Self::Monkey(m) => m.swipe(x1, y1, x2, y2, 260),
+                        Self::Shell(s) => s.exec_sync(&format!("input swipe {x1} {y1} {x2} {y2} 260")),
+                    }
+                }
+                DeviceJob::Key(kc) => match self {
+                    Self::Monkey(m) => m.press_key(kc),
+                    Self::Shell(s) => s.exec_sync(&format!("input keyevent {kc}")),
+                },
+                DeviceJob::Text(txt) => match self {
+                    Self::Monkey(m) => m.type_text(txt),
+                    Self::Shell(s) => {
+                        s.exec_sync(&format!("input text {}", escape_adb_input_text(txt)))
+                    }
+                },
+            }
+        }
+    }
 
-            let sent = conn.as_mut().map(|c| c.exec_sync(&cmd)).unwrap_or(false);
-            if !sent {
-                conn = SyncShellConn::spawn(&serial);
-                if let Some(ref mut c) = conn {
-                    let _ = c.exec_sync(&cmd);
+    fn run_device_worker(serial: String, rx: Receiver<DeviceJob>) {
+        let mut backend: Option<FastOrShell> = FastOrShell::connect(&serial);
+
+        while let Ok(first_job) = rx.recv() {
+            let mut pending_next: Option<DeviceJob> = None;
+            let mut notches = 1i32;
+
+            if let DeviceJob::Wheel { dir, .. } = first_job {
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        DeviceJob::Wheel { dir: d2, .. } if d2 == dir => {
+                            notches = (notches + 1).min(4);
+                        }
+                        other => {
+                            pending_next = Some(other);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let ok = backend
+                .as_mut()
+                .map(|b| b.execute(&first_job, notches))
+                .unwrap_or(false);
+            if !ok {
+                // Reconnect with fallback to reliable SyncShellConn if Monkey dropped
+                backend = SyncShellConn::spawn(&serial).map(FastOrShell::Shell);
+                if let Some(ref mut b) = backend {
+                    let _ = b.execute(&first_job, notches);
                 }
             }
 
             if let Some(extra) = pending_next {
-                let extra_cmd = match extra {
-                    DeviceJob::Tap {
-                        width,
-                        height,
-                        nx,
-                        ny,
-                        landscape,
-                    } => {
-                        let (x, y) = map_normalized_coords(width, height, nx, ny, landscape);
-                        format!("input tap {x} {y}")
-                    }
-                    DeviceJob::Swipe {
-                        width,
-                        height,
-                        nx1,
-                        ny1,
-                        nx2,
-                        ny2,
-                        duration_ms,
-                        landscape,
-                    } => build_swipe_cmd((width, height), (nx1, ny1), (nx2, ny2), duration_ms, landscape),
-                    DeviceJob::Wheel {
-                        width,
-                        height,
-                        dir,
-                        landscape,
-                    } => {
-                        let (ny1, ny2) = if dir > 0 { (0.33, 0.67) } else { (0.67, 0.33) };
-                        build_swipe_cmd((width, height), (0.50, ny1), (0.50, ny2), 260, landscape)
-                    }
-                    DeviceJob::Key(kc) => format!("input keyevent {kc}"),
-                    DeviceJob::Text(txt) => format!("input text {}", escape_adb_input_text(&txt)),
-                };
-                if let Some(ref mut c) = conn {
-                    let _ = c.exec_sync(&extra_cmd);
+                if let Some(ref mut b) = backend {
+                    let _ = b.execute(&extra, 1);
                 }
             }
         }

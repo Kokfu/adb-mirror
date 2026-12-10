@@ -28,6 +28,7 @@ mod automations;
 mod devices;
 mod icons;
 mod mark_raster;
+mod onboarding;
 mod pages;
 mod shell;
 mod theme;
@@ -158,6 +159,9 @@ struct MirrorApp {
     focus_search: bool,
     show_add_device: bool,
     add_tab: devices::AddTab,
+    onboarding: onboarding::Onboarding,
+    /// First-run guide finished or skipped (stored in eframe storage).
+    onboarded: bool,
     sync_ctrl: SyncController,
     sync_excluded: HashSet<String>,
     wanted_mirrors: HashSet<String>,
@@ -203,6 +207,10 @@ impl MirrorApp {
             .map(|k| ThemeChoice::from_key(&k))
             .unwrap_or(ThemeChoice::System);
         theme::install(&cc.egui_ctx, theme_choice);
+        let onboarded = cc
+            .storage
+            .and_then(|s| s.get_string(onboarding::ONBOARDED_KEY))
+            .is_some_and(|v| v == "1");
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
         let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
@@ -611,6 +619,8 @@ impl MirrorApp {
             focus_search: false,
             show_add_device: false,
             add_tab: devices::AddTab::Usb,
+            onboarding: onboarding::Onboarding::new(onboarding::should_start(onboarded, &options)),
+            onboarded,
             sync_ctrl: SyncController::new(),
             sync_excluded: HashSet::new(),
             wanted_mirrors: HashSet::new(),
@@ -1089,6 +1099,7 @@ impl eframe::App for MirrorApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(p.bg))
             .show(ctx, |ui| match self.page {
+                Page::Devices if self.onboarding.active => self.first_run_page(ui, ctx),
                 Page::Devices => self.devices_page(ui, ctx),
                 Page::Group => self.group_page(ui),
                 Page::Automations => {
@@ -1110,6 +1121,9 @@ impl eframe::App for MirrorApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(THEME_KEY, self.theme_choice.key().to_string());
+        if self.onboarded {
+            storage.set_string(onboarding::ONBOARDED_KEY, "1".to_string());
+        }
     }
 }
 

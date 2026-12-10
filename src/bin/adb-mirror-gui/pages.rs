@@ -1,8 +1,6 @@
-//! Group Control, AI Agents and Settings screens.
+//! Group Control and Settings screens.
 //!
-//! Group Control and Settings carry every control the old Sync bar and Options drawer had,
-//! in plain wording. The AI Agents screen is a first version (status, take over, how to
-//! connect); client configs, connection test, permissions and activity come next.
+//! They carry every control the old Sync bar and Options drawer had, in plain wording.
 
 use super::*;
 use crate::devices::segmented;
@@ -224,76 +222,6 @@ impl MirrorApp {
         }
         for c in cmds {
             self.send(c);
-        }
-    }
-
-    pub(super) fn agents_page(&mut self, ui: &mut egui::Ui) {
-        let p = theme::pal(ui.ctx());
-        let paused = self.agent_paused;
-        let mut toggle = false;
-        shell::top_bar(ui, &p, "AI Agents", |ui| {
-            if paused {
-                toggle = Btn::secondary("Let agents continue")
-                    .icon(Icon::Play)
-                    .show(ui)
-                    .clicked();
-                widgets::pill(ui, Tone::Paused, "Paused");
-            } else {
-                toggle = Btn::new(Kind::Caution, "Take over")
-                    .icon(Icon::Hand)
-                    .show(ui)
-                    .clicked();
-                widgets::pill(ui, Tone::Agent, "Agents can control");
-            }
-        });
-        if toggle {
-            self.set_agents_paused(!paused);
-        }
-        let mut copy: Option<String> = None;
-        shell::page_body(ui, &p, |ui| {
-            widgets::section(&p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                widgets::heading(ui, "You stay in charge");
-                widgets::muted(ui, "AI apps such as Claude, Cursor or Codex can look at and use your phones through MirrorPilot. Take over pauses them at once: they can still see screens and read status, but every tap, key, install or automation is refused until you let them continue.");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if paused {
-                        widgets::pill(ui, Tone::Paused, "Paused — agents can look, not touch");
-                    } else {
-                        widgets::pill(ui, Tone::Agent, "Agents can control your phones");
-                    }
-                });
-            });
-            ui.add_space(12.0);
-            widgets::section(&p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                widgets::heading(ui, "Connect an AI app");
-                widgets::muted(ui, "Add MirrorPilot as a local tool server in your AI app, using this command:");
-                ui.add_space(6.0);
-                let cmd = mcp_command_line();
-                egui::Frame::NONE
-                    .fill(p.sunken)
-                    .stroke(egui::Stroke::new(1.0_f32, p.border))
-                    .corner_radius(egui::CornerRadius::same(theme::R_SM))
-                    .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(&cmd).monospace().color(p.text)).wrap());
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if Btn::secondary("Copy").small().show(ui).clicked() {
-                                    copy = Some(cmd.clone());
-                                }
-                            });
-                        });
-                    });
-                ui.add_space(4.0);
-                widgets::caption(ui, "Ready-made settings for each app, a connection test and per-permission switches are coming to this page.");
-            });
-        });
-        if let Some(c) = copy {
-            ui.ctx().copy_text(c);
-            self.set_toast(true, "Copied the command");
         }
     }
 
@@ -529,17 +457,4 @@ impl MirrorApp {
             }
         }
     }
-}
-
-/// Absolute path to the CLI next to this GUI, quoted, plus the `mcp` subcommand.
-fn mcp_command_line() -> String {
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| {
-            p.parent()
-                .map(|d| d.join(format!("{}.exe", brand::legacy::CLI_NAME)))
-        })
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| brand::legacy::CLI_NAME.to_string());
-    format!("\"{exe}\" mcp")
 }

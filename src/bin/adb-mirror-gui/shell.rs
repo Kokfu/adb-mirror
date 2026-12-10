@@ -153,7 +153,11 @@ impl MirrorApp {
                         toggle = full_width(ui, Btn::secondary("Let agents continue").icon(Icon::Play));
                     } else {
                         widgets::pill(ui, Tone::Agent, "Agents can control");
-                        ui.add(egui::Label::new(egui::RichText::new("Connected AI apps may use your phones.").size(11.5).color(p.muted)).wrap());
+                        let line = self
+                            .agents_ui
+                            .status_line()
+                            .unwrap_or_else(|| "Connected AI apps may use your phones.".to_string());
+                        ui.add(egui::Label::new(egui::RichText::new(line).size(11.5).color(p.muted)).wrap());
                         toggle = full_width(ui, Btn::new(Kind::Caution, "Take over").icon(Icon::Hand));
                     }
                     });

@@ -17,13 +17,14 @@ use adb_mirror::{
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod agents_page;
 mod automations;
 mod devices;
 mod icons;
@@ -139,6 +140,8 @@ enum WorkerEvent {
         serials: Vec<String>,
         path: PathBuf,
     },
+    /// Result of the AI Agents page's "Test connection": (tool count, milliseconds).
+    McpTest(Result<(usize, u64), String>),
 }
 
 struct Toast {
@@ -160,6 +163,7 @@ struct MirrorApp {
     show_add_device: bool,
     add_tab: devices::AddTab,
     onboarding: onboarding::Onboarding,
+    agents_ui: agents_page::AgentsUi,
     /// First-run guide finished or skipped (stored in eframe storage).
     onboarded: bool,
     sync_ctrl: SyncController,
@@ -621,6 +625,7 @@ impl MirrorApp {
             add_tab: devices::AddTab::Usb,
             onboarding: onboarding::Onboarding::new(onboarding::should_start(onboarded, &options)),
             onboarded,
+            agents_ui: agents_page::AgentsUi::new(),
             sync_ctrl: SyncController::new(),
             sync_excluded: HashSet::new(),
             wanted_mirrors: HashSet::new(),
@@ -877,6 +882,9 @@ impl MirrorApp {
                     };
                     self.set_toast(!cancelled, msg);
                 }
+                WorkerEvent::McpTest(result) => {
+                    self.agents_ui.test = agents_page::TestState::Done(result);
+                }
                 WorkerEvent::ApkChosen { serials, path } => {
                     let name = path
                         .file_name()
@@ -998,6 +1006,7 @@ impl eframe::App for MirrorApp {
         if self.last_poll.elapsed() >= Duration::from_secs(2) {
             self.last_poll = Instant::now();
             self.refresh_agent_pause();
+            self.agents_ui.refresh();
             let _ = self.cmd_tx.send(WorkerCmd::Refresh);
         }
 

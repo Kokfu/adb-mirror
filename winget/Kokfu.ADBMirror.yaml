@@ -1,7 +1,7 @@
 # WinGet Community Repository Manifest Template for ADB Mirror
 # Submit via: https://github.com/microsoft/winget-pkgs (after replacing InstallerSha256 from Release zip)
 PackageIdentifier: Kokfu.ADBMirror
-PackageVersion: 0.6.0
+PackageVersion: 0.7.0
 PackageLocale: en-US
 Publisher: Kokfu
 PublisherUrl: https://github.com/Kokfu
@@ -27,7 +27,7 @@ Installers:
         PortableCommandAlias: adb-mirror
       - RelativeFilePath: adb-mirror-gui.exe
         PortableCommandAlias: adb-mirror-gui
-    InstallerUrl: https://github.com/Kokfu/adb-mirror/releases/download/v0.6.0/adb-mirror-v0.6.0-windows-x64.zip
-    InstallerSha256: 2F0C18C8BD83462375D4BA5D3ED9E592462A78C7F51A1CDF1D666BB48D9F41B5
+    InstallerUrl: https://github.com/Kokfu/adb-mirror/releases/download/v0.7.0/adb-mirror-v0.7.0-windows-x64.zip
+    InstallerSha256: 25C2E36F1033379663C7EF082D5C31BA3E699E5323960FE477EF19958BA9AB4B
 ManifestType: singleton
 ManifestVersion: 1.6.0

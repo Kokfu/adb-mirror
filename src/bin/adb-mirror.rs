@@ -380,6 +380,10 @@ struct StartArgs {
     #[arg(long)]
     bit_rate: Option<String>,
 
+    /// Record screen to MP4/MKV via scrcpy (auto-suffixes serial when mirroring multiple devices)
+    #[arg(long)]
+    record: Option<PathBuf>,
+
     /// Extra raw arguments passed straight through to scrcpy
     #[arg(long = "extra")]
     extra_args: Vec<String>,
@@ -544,21 +548,60 @@ fn main() -> ExitCode {
         },
 
         Commands::Start(args) => {
-            let opts = build_options(&args);
+            let base_opts = build_options(&args);
             let run_all = args.all || args.serials.is_empty();
-            let results = if run_all {
-                match start_all(&opts, args.force) {
+            let with_record = |mut o: MirrorOptions, serial: &str, multi: bool| -> MirrorOptions {
+                if let Some(ref rec) = args.record {
+                    let target = if multi {
+                        let safe: String = serial
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                    c
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        let stem = rec
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("recording");
+                        let ext = rec.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+                        let mut p = rec.clone();
+                        p.set_file_name(format!("{stem}_{safe}.{ext}"));
+                        p
+                    } else {
+                        rec.clone()
+                    };
+                    o.extra_args.push(format!("--record={}", target.display()));
+                }
+                o
+            };
+            let results = if run_all && args.record.is_none() {
+                match start_all(&base_opts, args.force) {
                     Ok(r) => r,
                     Err(e) => return print_err(cli.json, &e),
                 }
             } else {
                 let devices = list_devices().unwrap_or_default();
+                let target_serials: Vec<String> = if run_all {
+                    devices
+                        .iter()
+                        .filter(|d| d.online)
+                        .map(|d| d.serial.clone())
+                        .collect()
+                } else {
+                    args.serials.clone()
+                };
+                let multi = target_serials.len() > 1;
                 let mut res = Vec::new();
-                for serial in &args.serials {
+                for serial in &target_serials {
                     let label = devices
                         .iter()
                         .find(|d| &d.serial == serial)
                         .map(|d| d.display_name());
+                    let opts = with_record(base_opts.clone(), serial, multi);
                     match start_mirror(serial, label.as_deref(), &opts, args.force) {
                         Ok(r) => res.push(r),
                         Err(e) => res.push(adb_mirror::StartResult {
@@ -1245,7 +1288,16 @@ fn main() -> ExitCode {
 
         Commands::AgentPause { state } => {
             if let Some(st) = state {
-                let pause = matches!(st.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "pause");
+                let pause = match st.trim().to_ascii_lowercase().as_str() {
+                    "on" | "true" | "1" | "pause" => true,
+                    "off" | "false" | "0" | "resume" => false,
+                    other => {
+                        return print_err(
+                            cli.json,
+                            &format!("Invalid agent-pause state '{other}'. Use 'on' or 'off'."),
+                        );
+                    }
+                };
                 if let Err(e) = set_agent_paused(pause, Some("CLI toggle")) {
                     return print_err(cli.json, &e);
                 }

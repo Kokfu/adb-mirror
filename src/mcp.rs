@@ -51,12 +51,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "capture_screenshot",
-            "description": "Capture a PNG screenshot from a connected Android device and return the saved file path.",
+            "description": "Capture a PNG screenshot from a connected Android device and return the saved file path (and optionally an inline MCP image content block for vision models).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "serial": { "type": "string", "description": "Device serial (optional if only 1 online device)" },
-                    "out_path": { "type": "string", "description": "Optional output PNG path" }
+                    "out_path": { "type": "string", "description": "Optional output PNG path" },
+                    "inline_image": { "type": "boolean", "description": "If true, also return the PNG as a native base64 MCP image block" }
                 }
             }
         },
@@ -152,6 +153,7 @@ fn tool_definitions() -> Value {
                 "required": ["direction"],
                 "properties": {
                     "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+                    "landscape": { "type": "boolean", "description": "Set true when device is in landscape orientation" },
                     "serials": { "type": "array", "items": { "type": "string" } }
                 }
             }
@@ -295,7 +297,59 @@ fn resolve_single_serial(args: &Value) -> Result<String, String> {
     }
 }
 
-fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn has_explicit_serials(args: &Value) -> bool {
+    let has_arr = args
+        .get("serials")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().any(|v| v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)))
+        .unwrap_or(false);
+    let has_single = args
+        .get("serial")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    has_arr || has_single
+}
+
+struct ToolOutcome {
+    data: Value,
+    image_png_base64: Option<String>,
+}
+
+impl ToolOutcome {
+    fn json(data: Value) -> Self {
+        Self {
+            data,
+            image_png_base64: None,
+        }
+    }
+}
+
+fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
     if is_mutating_tool(name) && is_agent_paused() {
         return Err(
             "PAUSED_BY_HUMAN: Human operator has paused AI agent actions in ADB Mirror GUI. Wait until human resumes control."
@@ -304,16 +358,18 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     }
 
     match name {
-        "list_devices" => Ok(json!({ "devices": list_devices()? })),
-        "get_status" => Ok(json!({
+        "list_devices" => Ok(ToolOutcome::json(json!({ "devices": list_devices()? }))),
+        "get_status" => Ok(ToolOutcome::json(json!({
             "agent_paused": is_agent_paused(),
             "status": get_status()?
-        })),
-        "doctor" => Ok(json!(run_doctor())),
+        }))),
+        "doctor" => Ok(ToolOutcome::json(json!(run_doctor()))),
         "get_ui_tree" => {
             let serial = resolve_single_serial(args)?;
             let elements = inspect_ui_tree(&serial)?;
-            Ok(json!({ "serial": serial, "count": elements.len(), "elements": elements }))
+            Ok(ToolOutcome::json(
+                json!({ "serial": serial, "count": elements.len(), "elements": elements }),
+            ))
         }
         "capture_screenshot" => {
             let serial = resolve_single_serial(args)?;
@@ -321,8 +377,24 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .get("out_path")
                 .and_then(|v| v.as_str())
                 .map(Path::new);
+            let inline_image = args
+                .get("inline_image")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let path = capture_screenshot(&serial, out)?;
-            Ok(json!({ "serial": serial, "path": path.display().to_string() }))
+            let image_png_base64 = if inline_image {
+                std::fs::read(&path).ok().map(|bytes| base64_encode(&bytes))
+            } else {
+                None
+            };
+            Ok(ToolOutcome {
+                data: json!({
+                    "serial": serial,
+                    "path": path.display().to_string(),
+                    "inline_image_included": image_png_base64.is_some()
+                }),
+                image_png_base64,
+            })
         }
         "current_app" => {
             let serials = extract_serials(args)?;
@@ -331,7 +403,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 let pkg = detect_foreground_app(&s).ok().flatten();
                 rows.push(json!({ "serial": s, "package": pkg }));
             }
-            Ok(json!({ "devices": rows }))
+            Ok(ToolOutcome::json(json!({ "devices": rows })))
         }
         "read_logcat" => {
             let serial = resolve_single_serial(args)?;
@@ -340,30 +412,36 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(80) as usize;
             let text = read_logcat(&serial, lines)?;
-            Ok(json!({ "serial": serial, "logcat": text }))
+            Ok(ToolOutcome::json(
+                json!({ "serial": serial, "logcat": text }),
+            ))
         }
-        "list_automations" => Ok(json!({ "automations": load_automations() })),
+        "list_automations" => Ok(ToolOutcome::json(
+            json!({ "automations": load_automations() }),
+        )),
         "start_mirror" => {
             let opts = load_config();
             let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some(serial) = args.get("serial").and_then(|v| v.as_str()) {
                 let res = start_mirror(serial, None, &opts, force)?;
-                Ok(json!(res))
+                Ok(ToolOutcome::json(json!(res)))
             } else {
                 let res = start_all(&opts, force)?;
-                Ok(json!({ "results": res }))
+                Ok(ToolOutcome::json(json!({ "results": res })))
             }
         }
         "stop_mirror" => {
             if let Some(serial) = args.get("serial").and_then(|v| v.as_str()) {
-                Ok(json!(stop_mirror(serial)?))
+                Ok(ToolOutcome::json(json!(stop_mirror(serial)?)))
             } else {
-                Ok(json!({ "results": stop_all()? }))
+                Ok(ToolOutcome::json(json!({ "results": stop_all()? })))
             }
         }
         "unlock_devices" => {
             let serials = extract_serials(args)?;
-            Ok(json!({ "results": broadcast_unlock(&serials, None)? }))
+            Ok(ToolOutcome::json(
+                json!({ "results": broadcast_unlock(&serials, None)? }),
+            ))
         }
         "tap_text" => {
             let serials = extract_serials(args)?;
@@ -372,7 +450,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'query'")?;
             let exact = args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
-            Ok(json!({ "results": broadcast_click_text(&serials, query, exact)? }))
+            Ok(ToolOutcome::json(
+                json!({ "results": broadcast_click_text(&serials, query, exact)? }),
+            ))
         }
         "tap_position" => {
             let serials = extract_serials(args)?;
@@ -382,7 +462,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .get("landscape")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            Ok(json!({ "results": broadcast_tap_normalized(&serials, nx, ny, landscape)? }))
+            Ok(ToolOutcome::json(
+                json!({ "results": broadcast_tap_normalized(&serials, nx, ny, landscape)? }),
+            ))
         }
         "scroll" => {
             let serials = extract_serials(args)?;
@@ -390,7 +472,13 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .get("direction")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'direction'")?;
-            Ok(json!({ "results": broadcast_scroll(&serials, dir, false)? }))
+            let landscape = args
+                .get("landscape")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Ok(ToolOutcome::json(
+                json!({ "results": broadcast_scroll(&serials, dir, landscape)? }),
+            ))
         }
         "type_text" => {
             let serials = extract_serials(args)?;
@@ -398,7 +486,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .get("text")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'text'")?;
-            Ok(json!({ "results": broadcast_text(&serials, text)? }))
+            Ok(ToolOutcome::json(
+                json!({ "results": broadcast_text(&serials, text)? }),
+            ))
         }
         "press_key" => {
             let serials = extract_serials(args)?;
@@ -406,7 +496,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .get("keycode")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'keycode'")?;
-            Ok(json!({ "results": broadcast_keyevent(&serials, keycode)? }))
+            Ok(ToolOutcome::json(
+                json!({ "results": broadcast_keyevent(&serials, keycode)? }),
+            ))
         }
         "open_url" => {
             let serials = extract_serials(args)?;
@@ -415,7 +507,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'url'")?;
             let browser = args.get("browser").and_then(|v| v.as_str());
-            Ok(json!({ "results": broadcast_open_url(&serials, url, browser)? }))
+            Ok(ToolOutcome::json(
+                json!({ "results": broadcast_open_url(&serials, url, browser)? }),
+            ))
         }
         "launch_app" => {
             let serials = extract_serials(args)?;
@@ -423,7 +517,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .get("package")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'package'")?;
-            Ok(json!({ "results": broadcast_launch_app(&serials, package)? }))
+            Ok(ToolOutcome::json(
+                json!({ "results": broadcast_launch_app(&serials, package)? }),
+            ))
         }
         "install_apk" => {
             let serials = extract_serials(args)?;
@@ -431,7 +527,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .get("apk_path")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'apk_path'")?;
-            Ok(json!({ "results": broadcast_install_apk(&serials, Path::new(apk))? }))
+            Ok(ToolOutcome::json(
+                json!({ "results": broadcast_install_apk(&serials, Path::new(apk))? }),
+            ))
         }
         "run_automation" => {
             let name = args
@@ -446,10 +544,16 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 .find(|a| a.id.to_ascii_lowercase() == q || a.name.to_ascii_lowercase() == q)
                 .or_else(|| list.iter().find(|a| a.name.to_ascii_lowercase().contains(&q)))
                 .ok_or_else(|| format!("Automation '{name}' not found"))?;
-            let serials = extract_serials(args)?;
+            let mut serials = extract_serials(args)?;
+            if !has_explicit_serials(args) && !auto.excluded_serials.is_empty() {
+                serials.retain(|s| !auto.excluded_serials.contains(s));
+                if serials.is_empty() {
+                    return Err("No target devices selected for this automation (all online devices are excluded in its 'Run On' selector).".to_string());
+                }
+            }
             let cancel = Arc::new(AtomicBool::new(false));
             let report = run_automation(auto, &serials, repeat, &cancel, |_, _, _, _| {});
-            Ok(json!(report))
+            Ok(ToolOutcome::json(json!(report)))
         }
         other => Err(format!("Unknown MCP tool '{other}'")),
     }
@@ -480,13 +584,23 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             match call_tool(tool_name, &args) {
-                Ok(data) => json!({
-                    "content": [{
+                Ok(outcome) => {
+                    let mut content = vec![json!({
                         "type": "text",
-                        "text": serde_json::to_string_pretty(&data).unwrap_or_default()
-                    }],
-                    "isError": false
-                }),
+                        "text": serde_json::to_string_pretty(&outcome.data).unwrap_or_default()
+                    })];
+                    if let Some(b64) = outcome.image_png_base64 {
+                        content.push(json!({
+                            "type": "image",
+                            "data": b64,
+                            "mimeType": "image/png"
+                        }));
+                    }
+                    json!({
+                        "content": content,
+                        "isError": false
+                    })
+                }
                 Err(err) => json!({
                     "content": [{
                         "type": "text",
@@ -568,6 +682,22 @@ mod tests {
         }))
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert!(tools.len() >= 18);
+        assert_eq!(tools.len(), 20);
+
+        // Notifications must not emit a response
+        assert!(handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }))
+        .is_none());
+    }
+
+    #[test]
+    fn test_base64_encode() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
     }
 }

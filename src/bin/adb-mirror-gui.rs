@@ -88,6 +88,10 @@ enum WorkerEvent {
     Devices {
         devices: Result<Vec<DeviceInfo>, String>,
         saved_wifi_hosts: Vec<String>,
+        device_aliases: HashMap<String, String>,
+        device_notes: HashMap<String, String>,
+        adb_ready: bool,
+        scrcpy_ready: bool,
     },
     Toast {
         ok: bool,
@@ -174,10 +178,14 @@ impl MirrorApp {
             let evt_tx = evt_tx_worker;
             let emit_refresh = |tx: &Sender<WorkerEvent>| {
                 let devices = list_devices();
-                let saved_wifi_hosts = load_config().saved_wifi_hosts;
+                let cfg = load_config();
                 let _ = tx.send(WorkerEvent::Devices {
                     devices,
-                    saved_wifi_hosts,
+                    saved_wifi_hosts: cfg.saved_wifi_hosts,
+                    device_aliases: cfg.device_aliases,
+                    device_notes: cfg.device_notes,
+                    adb_ready: find_adb().is_some(),
+                    scrcpy_ready: find_scrcpy().is_some(),
                 });
             };
 
@@ -540,6 +548,12 @@ impl MirrorApp {
 
         let options = load_config();
         let automations = load_automations();
+        let mut schedule_last_run = HashMap::new();
+        for a in &automations {
+            if a.schedule_mins > 0 {
+                schedule_last_run.insert(a.id.clone(), Instant::now());
+            }
+        }
         let _ = cmd_tx.send(WorkerCmd::Refresh);
 
         Self {
@@ -575,7 +589,7 @@ impl MirrorApp {
             auto_cancel: Arc::new(AtomicBool::new(false)),
             auto_active_step: None,
             auto_run_logs: Vec::new(),
-            schedule_last_run: HashMap::new(),
+            schedule_last_run,
             show_import_box: false,
             import_json_text: String::new(),
             last_poll: Instant::now(),
@@ -657,8 +671,20 @@ impl MirrorApp {
                 WorkerEvent::Devices {
                     devices,
                     saved_wifi_hosts,
+                    device_aliases,
+                    device_notes,
+                    adb_ready,
+                    scrcpy_ready,
                 } => {
                     self.options.saved_wifi_hosts = saved_wifi_hosts;
+                    if self.editing_serial.is_none() {
+                        self.options.device_aliases = device_aliases;
+                    }
+                    if self.editing_note_serial.is_none() {
+                        self.options.device_notes = device_notes;
+                    }
+                    self.adb_ready = adb_ready;
+                    self.scrcpy_ready = scrcpy_ready;
                     match devices {
                         Ok(list) => {
                             self.last_error = None;
@@ -2464,6 +2490,10 @@ impl MirrorApp {
                                 Ok(mut parsed) => {
                                     parsed.id = format!("auto-{}", now_ms_id());
                                     let name = parsed.name.clone();
+                                    if parsed.schedule_mins > 0 {
+                                        self.schedule_last_run
+                                            .insert(parsed.id.clone(), Instant::now());
+                                    }
                                     self.automations.push(parsed);
                                     self.selected_auto_idx = self.automations.len() - 1;
                                     self.persist_automations();
@@ -2596,7 +2626,7 @@ impl MirrorApp {
                                 .corner_radius(6.0),
                             )
                             .on_hover_text(
-                                "Run all steps concurrently across checked online devices from the Devices tab",
+                                "Run all steps concurrently across the checked online devices in 'Run On' below",
                             )
                             .clicked()
                         {

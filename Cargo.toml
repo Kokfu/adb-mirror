@@ -1,6 +1,6 @@
 [package]
 name = "adb-mirror"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Lightweight multi-device ADB screen mirroring GUI, ultra-fast Sync Control, no-code Automations, and MCP/JSON agent CLI powered by scrcpy"
 
@@ -27,6 +27,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security_Cryptography",
+    "Win32_System_Console",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

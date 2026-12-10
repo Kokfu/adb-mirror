@@ -493,11 +493,17 @@ pub fn execute_step(serials: &[String], step: &AutomationStep) -> (bool, String)
         }
         AutomationStep::Screenshot => {
             let mut ok_cnt = 0usize;
-            for serial in serials {
-                if capture_screenshot(serial, None).is_ok() {
-                    ok_cnt += 1;
+            thread::scope(|scope| {
+                let handles: Vec<_> = serials
+                    .iter()
+                    .map(|serial| scope.spawn(move || capture_screenshot(serial, None).is_ok()))
+                    .collect();
+                for h in handles {
+                    if matches!(h.join(), Ok(true)) {
+                        ok_cnt += 1;
+                    }
                 }
-            }
+            });
             (
                 ok_cnt == serials.len(),
                 format!("Saved screenshots for {ok_cnt}/{} device(s)", serials.len()),

@@ -550,16 +550,32 @@ mod imp {
     }
 
     impl MonkeyConn {
-        fn try_connect(serial: &str) -> Option<Self> {
-            let adb = find_adb()?;
+        fn allocate_local_port(serial: &str) -> u16 {
             let hash: u16 = serial
                 .bytes()
                 .fold(0u16, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u16));
-            let local_port = 28600 + (hash % 300);
+            let start = hash % 300;
+            for offset in 0..300u16 {
+                let candidate = 28600 + ((start + offset) % 300);
+                if std::net::TcpListener::bind(("127.0.0.1", candidate)).is_ok() {
+                    return candidate;
+                }
+            }
+            28600 + start
+        }
+
+        fn try_connect(serial: &str) -> Option<Self> {
+            let adb = find_adb()?;
+            let local_port = Self::allocate_local_port(serial);
 
             // Kill any stale monkey listener on the phone first
             let _ = new_hidden_command(&adb)
-                .args(["-s", serial, "shell", "pkill -f 'monkey --port 1080' 2>/dev/null || true"])
+                .args([
+                    "-s",
+                    serial,
+                    "shell",
+                    "pkill -f 'monkey --port 1080' 2>/dev/null || true",
+                ])
                 .output();
 
             let mut child = new_hidden_command(&adb)
@@ -587,8 +603,12 @@ mod imp {
             }
 
             let addr: SocketAddr = format!("127.0.0.1:{local_port}").parse().ok()?;
-            for _ in 0..8 {
-                thread::sleep(Duration::from_millis(90));
+            // Allow up to ~2.4s for ART/app_process to boot `monkey --port 1080` over Wi-Fi
+            for _ in 0..24 {
+                thread::sleep(Duration::from_millis(100));
+                if let Ok(Some(_)) = child.try_wait() {
+                    break;
+                }
                 if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
@@ -613,6 +633,15 @@ mod imp {
             }
             let _ = child.kill();
             let _ = child.wait();
+            let _ = new_hidden_command(&adb)
+                .args([
+                    "-s",
+                    serial,
+                    "forward",
+                    "--remove",
+                    &format!("tcp:{local_port}"),
+                ])
+                .output();
             None
         }
 
@@ -632,13 +661,19 @@ mod imp {
         }
 
         fn swipe(&mut self, x1: u32, y1: u32, x2: u32, y2: u32, duration_ms: u32) -> bool {
-            let steps = (duration_ms / 22).clamp(6, 16);
-            let step_delay = Duration::from_millis((duration_ms / steps).max(10) as u64);
+            let steps = (duration_ms / 24).clamp(6, 14);
+            let started = Instant::now();
+            let total = Duration::from_millis(duration_ms as u64);
             if !self.send_cmd(&format!("touch down {x1} {y1}")) {
                 return false;
             }
             for i in 1..steps {
-                thread::sleep(step_delay);
+                let target_elapsed = total.mul_f32(i as f32 / steps as f32);
+                if let Some(rem) = target_elapsed.checked_sub(started.elapsed()) {
+                    if !rem.is_zero() {
+                        thread::sleep(rem);
+                    }
+                }
                 let t = i as f32 / steps as f32;
                 let xi = (x1 as f32 + (x2 as f32 - x1 as f32) * t).round() as u32;
                 let yi = (y1 as f32 + (y2 as f32 - y1 as f32) * t).round() as u32;
@@ -646,7 +681,11 @@ mod imp {
                     return false;
                 }
             }
-            thread::sleep(step_delay);
+            if let Some(rem) = total.checked_sub(started.elapsed()) {
+                if !rem.is_zero() {
+                    thread::sleep(rem);
+                }
+            }
             self.send_cmd(&format!("touch up {x2} {y2}"))
         }
 
@@ -655,7 +694,11 @@ mod imp {
         }
 
         fn type_text(&mut self, text: &str) -> bool {
-            self.send_cmd(&format!("type {text}"))
+            let cleaned: String = text.chars().filter(|&c| c != '\r' && c != '\n').collect();
+            if cleaned.is_empty() {
+                return true;
+            }
+            self.send_cmd(&format!("type {cleaned}"))
         }
     }
 

@@ -21,11 +21,12 @@
 ### Header Bar
 | Control | What it does |
 | :--- | :--- |
-| **`Mirror All`** | Starts concurrent `scrcpy` windows for every online device not already mirrored, staggered so windows don't overlap. |
-| **`Stop All`** | Cleanly closes all active `scrcpy` mirror windows started by `adb-mirror`. |
+| **`Mirror All`** | Starts concurrent `scrcpy` windows for every online device not already mirrored, staggered with non-overlapping `--port` ranges so windows don't collide. |
+| **`Stop All`** | Gracefully closes (`WM_CLOSE`) all active `scrcpy` mirror windows started by `adb-mirror`, finalizing any active recordings cleanly. |
 | **`Refresh`** | Forces an immediate `adb devices -l` refresh (also runs automatically every 2s). |
 | **`Shots`** | Opens your saved screenshots directory (`%USERPROFILE%\Pictures\ADB Mirror\`) directly in File Explorer. |
-| **`Tile`** | *(Shown when 2+ devices are mirrored)* Snaps all active `scrcpy` windows neatly side-by-side. |
+| **`Tile`** | *(Shown when 2+ devices are mirrored)* Snaps all active `scrcpy` windows neatly side-by-side inside your monitor work area, wrapping into rows automatically when needed. |
+| **`Pause Agents`** | **Human Takeover toggle** — pauses all mutating MCP AI agent actions (`PAUSED_BY_HUMAN`) while keeping read/inspect tools working so AI agents never fight your mouse. |
 | **`?`** | Toggles an inline `scrcpy` keyboard & mouse shortcuts cheatsheet. |
 | **`Options ▼`** | Expands saved mirror settings (persisted automatically to `%LOCALAPPDATA%\adb-mirror\config.json`). |
 
@@ -34,7 +35,9 @@
 | :--- | :--- |
 | **Checkbox (left)** | Includes/excludes this device in **Sync Control** and the quick broadcast buttons (`Back`, `Home`, `Recents`, `Wake`). All devices are checked by default. |
 | **`Rename`** | Edit a custom nickname for the phone (e.g. `Test Phone 1`). Press **Enter** to save (empty name resets to the device model). Used on the card, in `scrcpy` window titles, and in CLI JSON output. |
-| **`Note` (`+ Add note / PIN`)** | Store a private local note (e.g. lockscreen PIN/password or test account label) beside each device. Masked (`******`) by default with 1-click **`Show`/`Hide`**, **`Copy`**, and **`Edit`**. Stored strictly locally in `%LOCALAPPDATA%\adb-mirror\config.json`. |
+| **`Note` (`+ Add note / PIN`)** | Store a private local note (e.g. lockscreen PIN/password or test account label) beside each device. Masked (`******`) by default with 1-click **`Show`/`Hide`**, **`Copy`**, and **`Edit`**. Encrypted at rest using Windows **DPAPI (`CryptProtectData`)** in `%LOCALAPPDATA%\adb-mirror\config.json`. |
+| **Battery badge** | Live battery percentage and charging (`+`) indicator refreshed every 15 seconds. |
+| **Drag & Drop APK/File** | Drag any `.apk` onto the ADB Mirror window to batch-install concurrently on all checked phones, or drop any other file to push it to `/sdcard/Download/`. |
 | **`Mirror` / `Stop`** | Starts or stops mirroring for that device. Active mirrors display a green **`MIRRORING`** badge and PID. |
 | **`Shot`** | Captures an instant PNG screenshot to `%USERPROFILE%\Pictures\ADB Mirror\`. Click **`Shots Folder`** in the header to view them. |
 | **`Wi-Fi`** | *(USB devices)* Enables `adb tcpip 5555`, detects the phone's Wi-Fi IP, connects wirelessly, and copies your custom nickname to the Wi-Fi entry so you can unplug USB. |
@@ -94,7 +97,7 @@ Open the **`Automations`** tab at the top of **ADB Mirror** to create and run mu
 
 ---
 
-## 5. How to Get the Best Wi-Fi Performance & Reliability
+## 6. How to Get the Best Wi-Fi Performance & Reliability
 
 1. **Built-in Wi-Fi Auto-Optimize (ON by default)**: In **`Options ▼`**, **`Wi-Fi optimize (1024px · 4M)`** automatically caps Wi-Fi streams to `1024px`, `4 Mbps`, and disables audio over Wi-Fi — cutting Wi-Fi bandwidth by ~60% so even 3+ wireless phones stay smooth with low latency.
 2. **Saved Wi-Fi Quick Reconnect**: Every Wi-Fi host you connect to is saved in the **`Saved Wi-Fi:`** bar at the bottom of the app — click its pill anytime to reconnect without retyping the IP.
@@ -106,7 +109,7 @@ Open the **`Automations`** tab at the top of **ADB Mirror** to create and run mu
 
 ---
 
-## 6. Useful `scrcpy` Shortcuts Inside Any Mirrored Window
+## 7. Useful `scrcpy` Shortcuts Inside Any Mirrored Window
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -125,30 +128,30 @@ Open the **`Automations`** tab at the top of **ADB Mirror** to create and run mu
 
 ---
 
-## 7. Using `adb-mirror` with AI Agents & Scripts
+## 8. Using `adb-mirror` with AI Agents, MCP & Scripts
 
-**Any AI agent that can run shell commands** (Antigravity, Claude Code, Codex, Cursor, Windsurf, Gemini CLI, or Python scripts) can use `adb-mirror` immediately. It is on your User `PATH`, shares live session state with the GUI, supports **`--json`** on every subcommand, and never blocks when starting mirrors.
+**Any AI agent that supports MCP or shell commands** (Claude Desktop, Cursor, Antigravity, Codex, Windsurf, Gemini CLI, or PowerShell/Python scripts) can control connected physical phones immediately. `adb-mirror` is on your User `PATH`, shares live session state with the GUI, supports **`--json`** on every subcommand, exposes a built-in **20-tool MCP stdio server (`adb-mirror mcp`)** with optional native `inline_image: true` screenshots, and never hangs caller pipes when starting mirrors.
 
 ### CLI Command Reference
 
 ```powershell
-# Discover devices (serial, alias, model, transport, android_version, screen_size, mirroring, mirror_pid)
+# Diagnostics & device discovery
+adb-mirror doctor --json
 adb-mirror list --json
-
-# Full status (adb/scrcpy paths, screenshots_dir, devices, active mirror sessions)
 adb-mirror status --json
 
-# Mirror ALL online devices concurrently (non-blocking)
+# Mirror ALL online devices concurrently (non-blocking, pipe-safe)
 adb-mirror start --all --json
 
-# Mirror specific device(s) with options
+# Mirror with options or hardware-encoded MP4 screen recording
 adb-mirror start K7ENW19708002130 --always-on-top --keyboard-uhid --max-size 1280 --max-fps 60 --json
+adb-mirror start --all --record demo.mp4 --json
 
-# Stop one device or all active mirrors
+# Gracefully stop one device or all active mirrors (finalizes recordings cleanly)
 adb-mirror stop K7ENW19708002130 --json
 adb-mirror stop --all --json
 
-# Rename a device or save a private local note (PIN/label)
+# Rename a device, save an encrypted local note/PIN, or tile windows
 adb-mirror rename K7ENW19708002130 "Huawei Test 1" --json
 adb-mirror note K7ENW19708002130 "PIN: 123456" --json
 adb-mirror tile --json
@@ -159,23 +162,38 @@ adb-mirror pair 192.168.1.50:37123 123456 --json
 adb-mirror connect 192.168.1.50:5555 --json
 adb-mirror disconnect 192.168.1.50:5555 --json
 
-# Capture PNG screenshot or open screenshots folder
+# Screenshots, UI tree inspection, foreground app & logcat
 adb-mirror screenshot K7ENW19708002130 --out screen.png --json
 adb-mirror open-shots --json
+adb-mirror ui-tree K7ENW19708002130 --json
+adb-mirror current-app --json
+adb-mirror logcat K7ENW19708002130 -n 80 --json
+
+# Batch app & file operations across all online (or --serial) devices
+adb-mirror install-apk app.apk --json
+adb-mirror push-file test.pdf --remote /sdcard/Download/ --json
+adb-mirror stop-app com.example.app --json
+adb-mirror clear-app com.example.app --json
 
 # Broadcast synchronized input concurrently across all online (or selected) devices
+adb-mirror broadcast unlock --json
 adb-mirror broadcast tap 0.5 0.5 --json
 adb-mirror broadcast swipe 0.5 0.8 0.5 0.2 --ms 260 --json
-adb-mirror broadcast scroll left --json                 # Safe-zone page flip (up|down|left|right)
+adb-mirror broadcast scroll left --json
 adb-mirror broadcast open-url "https://example.com" --package chrome --json
-adb-mirror broadcast launch com.android.chrome --json   # Launch any app or game by package name
+adb-mirror broadcast launch com.android.chrome --json
 adb-mirror broadcast wait-text "Rust" --timeout 15 --json
-adb-mirror broadcast click-text "Settings" --json       # Size/model-independent tap by visible label
+adb-mirror broadcast click-text "Settings" --json
 adb-mirror broadcast key HOME --json
 adb-mirror broadcast text "hello world" --json
 adb-mirror broadcast tap 0.5 0.5 --serial SERIAL1 --serial SERIAL2 --json
 
-# Launch the GUI window
+# Saved no-code automations, Human Takeover lock, MCP server & GUI
+adb-mirror automations --json
+adb-mirror run "Browse Website & Scroll" --json
+adb-mirror agent-pause on --json
+adb-mirror agent-pause off --json
+adb-mirror mcp
 adb-mirror gui
 ```
 
@@ -185,7 +203,7 @@ Antigravity automatically discovers the installed global skill at `C:\Users\kokf
 
 ---
 
-## 8. Building & Re-installing After Code Changes
+## 9. Building & Re-installing After Code Changes
 
 ```powershell
 cargo build --release

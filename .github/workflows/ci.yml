@@ -40,7 +40,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item target/release/adb-mirror.exe $stage/
           Copy-Item target/release/adb-mirror-gui.exe $stage/
-          Copy-Item install.ps1, README.md, GUIDE.md, LICENSE $stage/
+          Copy-Item install.ps1, README.md, GUIDE.md, CHANGELOG.md, LICENSE $stage/
+          Copy-Item examples $stage/examples -Recurse
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/adb-mirror-$tag-windows-x64.zip" -Force
 
       - name: Publish GitHub Release

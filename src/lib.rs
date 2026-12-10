@@ -8,6 +8,7 @@ use std::env;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,6 +18,8 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -465,10 +468,12 @@ pub fn forget_wifi_host(addr: &str) {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     if fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(path);
@@ -478,6 +483,74 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         })?;
     }
     Ok(())
+}
+
+/// Temporarily disables handle inheritance on the current process's stdin/stdout/stderr
+/// while spawning detached long-lived children (`scrcpy`, `adb-mirror-gui`), so redirected
+/// caller pipes (PowerShell `| ConvertFrom-Json`, Python `subprocess`, MCP stdio) never hang
+/// waiting for EOF after `adb-mirror.exe` exits.
+#[cfg(windows)]
+struct NoInheritStdHandlesGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    saved: Vec<(*mut std::ffi::c_void, u32)>,
+}
+
+#[cfg(windows)]
+impl NoInheritStdHandlesGuard {
+    fn acquire() -> Self {
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+
+        static SPAWN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let lock = SPAWN_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let mut saved = Vec::with_capacity(3);
+        unsafe {
+            for std_id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                let h = GetStdHandle(std_id);
+                if h.is_null() || h == INVALID_HANDLE_VALUE {
+                    continue;
+                }
+                let mut flags: u32 = 0;
+                if GetHandleInformation(h, &mut flags) != 0
+                    && (flags & HANDLE_FLAG_INHERIT) != 0
+                    && SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) != 0
+                {
+                    saved.push((h, HANDLE_FLAG_INHERIT));
+                }
+            }
+        }
+        Self { _lock: lock, saved }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for NoInheritStdHandlesGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        unsafe {
+            for &(h, mask) in &self.saved {
+                let _ = SetHandleInformation(h, HANDLE_FLAG_INHERIT, mask);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct NoInheritStdHandlesGuard;
+
+#[cfg(not(windows))]
+impl NoInheritStdHandlesGuard {
+    fn acquire() -> Self {
+        Self
+    }
 }
 
 pub(crate) fn new_hidden_command(program: &Path) -> Command {
@@ -622,26 +695,58 @@ pub fn is_scrcpy_pid_alive(pid: u32) -> bool {
 
 #[cfg(windows)]
 fn terminate_scrcpy_pid(pid: u32) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
     };
 
     if !is_scrcpy_pid_alive(pid) {
         return Ok(());
     }
+
+    // Send WM_CLOSE first so scrcpy cleanly disconnects scrcpy-server, restores stay-awake,
+    // and flushes/finalizes any active --record MP4/MKV file before exiting.
+    struct CloseCtx {
+        pid: u32,
+        posted: bool,
+    }
+    unsafe extern "system" fn close_enum(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut CloseCtx);
+        let mut wpid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut wpid);
+        if wpid == ctx.pid && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 {
+            ctx.posted = true;
+        }
+        1
+    }
+
     unsafe {
         let handle = OpenProcess(
-            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
             0,
             pid,
         );
         if handle.is_null() {
             return Err(format!("Could not open process {pid}"));
         }
+
+        let mut ctx = CloseCtx { pid, posted: false };
+        EnumWindows(Some(close_enum), (&mut ctx as *mut CloseCtx) as LPARAM);
+        if ctx.posted {
+            // WAIT_OBJECT_0 == 0
+            if WaitForSingleObject(handle, 1500) == 0 {
+                CloseHandle(handle);
+                return Ok(());
+            }
+        }
+
         let res = TerminateProcess(handle, 0);
         CloseHandle(handle);
-        if res == 0 {
+        if res == 0 && is_scrcpy_pid_alive(pid) {
             return Err(format!("Failed to terminate process {pid}"));
         }
     }
@@ -1161,6 +1266,10 @@ pub fn start_mirror(
         .map_err(|e| format!("Failed to clone log handle: {e}"))?;
 
     let mut cmd = new_hidden_command(&scrcpy);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
@@ -1170,9 +1279,11 @@ pub fn start_mirror(
         cmd.env("ADB", adb_path);
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to launch scrcpy: {e}"))?;
+    let mut child = {
+        let _guard = NoInheritStdHandlesGuard::acquire();
+        cmd.spawn()
+            .map_err(|e| format!("Failed to launch scrcpy: {e}"))?
+    };
     let pid = child.id();
 
     thread::sleep(Duration::from_millis(180));
@@ -1469,10 +1580,10 @@ pub fn capture_screenshot(serial: &str, out_path: Option<&Path>) -> Result<PathB
         .output()
         .map_err(|e| format!("Failed to capture screenshot: {e}"))?;
 
-    if !out.status.success() || out.stdout.len() < 8 {
+    if !out.status.success() || !is_valid_png(&out.stdout) {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            format!("Screenshot failed for {serial}")
+            format!("Screenshot failed or returned invalid PNG for {serial}")
         } else {
             stderr
         });
@@ -1482,10 +1593,48 @@ pub fn capture_screenshot(serial: &str, out_path: Option<&Path>) -> Result<PathB
     Ok(target)
 }
 
+pub fn is_valid_png(bytes: &[u8]) -> bool {
+    const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    bytes.len() > 8 && bytes.starts_with(PNG_MAGIC)
+}
+
+pub fn validate_package_name(pkg: &str) -> Result<&str, String> {
+    let trimmed = pkg.trim();
+    if trimmed.is_empty() {
+        return Err("Package name cannot be empty.".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        return Err(format!(
+            "Invalid Android package/component name '{trimmed}'."
+        ));
+    }
+    Ok(trimmed)
+}
+
+pub fn validate_keycode(keycode: &str) -> Result<String, String> {
+    let trimmed = keycode.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(format!("Invalid Android keycode '{keycode}'."));
+    }
+    if trimmed.starts_with("KEYCODE_") || trimmed.chars().all(|c| c.is_ascii_digit()) {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("KEYCODE_{}", trimmed.to_ascii_uppercase()))
+    }
+}
+
 pub fn escape_adb_input_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for ch in text.chars() {
         match ch {
+            '\r' | '\n' => continue,
             ' ' => out.push_str("%s"),
             '\\' | '"' | '\'' | '&' | ';' | '(' | ')' | '<' | '>' | '|' | '$' | '`' | '*'
             | '?' | '[' | ']' | '{' | '}' | '#' | '~' | '!' => {
@@ -1605,11 +1754,7 @@ pub fn broadcast_keyevent(
     serials: &[String],
     keycode: &str,
 ) -> Result<Vec<BroadcastResult>, String> {
-    let normalized = if keycode.starts_with("KEYCODE_") || keycode.chars().all(|c| c.is_ascii_digit()) {
-        keycode.to_string()
-    } else {
-        format!("KEYCODE_{}", keycode.to_ascii_uppercase())
-    };
+    let normalized = validate_keycode(keycode)?;
     broadcast_shell_input(serials, |_| format!("input keyevent {normalized}"))
 }
 
@@ -1660,8 +1805,14 @@ pub fn broadcast_open_url(
         Some("chrome") | Some("com.android.chrome") => {
             " -n com.android.chrome/com.google.android.apps.chrome.Main".to_string()
         }
-        Some(p) if p.contains('/') => format!(" -n {p}"),
-        Some(p) => format!(" -p {p}"),
+        Some(p) => {
+            let safe = validate_package_name(p)?;
+            if safe.contains('/') {
+                format!(" -n {safe}")
+            } else {
+                format!(" -p {safe}")
+            }
+        }
         None => String::new(),
     };
     broadcast_shell_input(serials, |_| {
@@ -1674,10 +1825,7 @@ pub fn broadcast_launch_app(
     serials: &[String],
     package: &str,
 ) -> Result<Vec<BroadcastResult>, String> {
-    let pkg = package.trim();
-    if pkg.is_empty() {
-        return Err("Package name cannot be empty (e.g. com.android.chrome).".to_string());
-    }
+    let pkg = validate_package_name(package)?;
     broadcast_shell_input(serials, |_| {
         format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1")
     })
@@ -2325,10 +2473,7 @@ pub fn broadcast_stop_app(
     serials: &[String],
     package: &str,
 ) -> Result<Vec<BroadcastResult>, String> {
-    let pkg = package.trim();
-    if pkg.is_empty() {
-        return Err("Package name cannot be empty.".to_string());
-    }
+    let pkg = validate_package_name(package)?;
     broadcast_shell_input(serials, |_| format!("am force-stop {pkg}"))
 }
 
@@ -2336,10 +2481,7 @@ pub fn broadcast_clear_app(
     serials: &[String],
     package: &str,
 ) -> Result<Vec<BroadcastResult>, String> {
-    let pkg = package.trim();
-    if pkg.is_empty() {
-        return Err("Package name cannot be empty.".to_string());
-    }
+    let pkg = validate_package_name(package)?;
     broadcast_shell_input(serials, |_| format!("pm clear {pkg}"))
 }
 
@@ -2507,21 +2649,29 @@ pub fn launch_gui_detached() -> Result<(), String> {
     }
 
     let mut cmd = Command::new(&gui_exe);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    cmd.spawn()
-        .map_err(|e| format!("Failed to launch GUI: {e}"))?;
+    {
+        let _guard = NoInheritStdHandlesGuard::acquire();
+        cmd.spawn()
+            .map_err(|e| format!("Failed to launch GUI: {e}"))?;
+    }
     Ok(())
 }
 
-/// Neatly tiles all active mirrored `scrcpy` windows side-by-side on screen.
+/// Neatly tiles all active mirrored `scrcpy` windows side-by-side inside the primary
+/// monitor work area, automatically wrapping into additional rows when needed.
 #[cfg(windows)]
 pub fn tile_mirror_windows() -> Result<usize, String> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos,
-        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     };
 
     let sessions = active_sessions();
@@ -2530,11 +2680,11 @@ pub fn tile_mirror_windows() -> Result<usize, String> {
     }
 
     let pids: Vec<u32> = sessions.iter().map(|s| s.pid).collect();
-    let mut found: Vec<(u32, HWND, i32)> = Vec::new();
+    let mut found: Vec<(u32, HWND, i32, i32)> = Vec::new();
 
     struct Ctx<'a> {
         pids: &'a [u32],
-        found: &'a mut Vec<(u32, HWND, i32)>,
+        found: &'a mut Vec<(u32, HWND, i32, i32)>,
     }
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
@@ -2544,14 +2694,17 @@ pub fn tile_mirror_windows() -> Result<usize, String> {
         }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        if ctx.pids.contains(&pid) && !ctx.found.iter().any(|(p, _, _)| *p == pid) {
+        if ctx.pids.contains(&pid) && !ctx.found.iter().any(|(p, _, _, _)| *p == pid) {
             let mut rect: RECT = std::mem::zeroed();
-            let width = if GetWindowRect(hwnd, &mut rect) != 0 {
-                (rect.right - rect.left).max(260)
+            let (width, height) = if GetWindowRect(hwnd, &mut rect) != 0 {
+                (
+                    (rect.right - rect.left).max(260),
+                    (rect.bottom - rect.top).max(360),
+                )
             } else {
-                340
+                (340, 680)
             };
-            ctx.found.push((pid, hwnd, width));
+            ctx.found.push((pid, hwnd, width, height));
         }
         1
     }
@@ -2560,19 +2713,40 @@ pub fn tile_mirror_windows() -> Result<usize, String> {
         pids: &pids,
         found: &mut found,
     };
+    let mut work = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
     unsafe {
         EnumWindows(Some(enum_proc), (&mut ctx as *mut Ctx<'_>) as LPARAM);
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            (&mut work as *mut RECT) as *mut std::ffi::c_void,
+            0,
+        );
     }
 
     // Preserve session start order so tiling is deterministic
-    found.sort_by_key(|(pid, _, _)| pids.iter().position(|p| p == pid).unwrap_or(usize::MAX));
+    found.sort_by_key(|(pid, _, _, _)| pids.iter().position(|p| p == pid).unwrap_or(usize::MAX));
 
-    let mut x = 36i32;
-    let y = 36i32;
+    let margin = 24i32;
     let gap = 14i32;
+    let start_x = work.left + margin;
+    let max_right = work.right - margin;
+    let mut x = start_x;
+    let mut y = work.top + margin;
+    let mut row_height = 0i32;
     let count = found.len();
 
-    for (_, hwnd, width) in found {
+    for (_, hwnd, width, height) in found {
+        if x > start_x && x + width > max_right {
+            x = start_x;
+            y += (row_height / 2).max(120);
+            row_height = 0;
+        }
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -2585,6 +2759,7 @@ pub fn tile_mirror_windows() -> Result<usize, String> {
             );
         }
         x += width + gap;
+        row_height = row_height.max(height);
     }
 
     Ok(count)
@@ -2621,6 +2796,23 @@ mod tests {
     fn test_escape_adb_input_text() {
         assert_eq!(escape_adb_input_text("hello world"), "hello%sworld");
         assert_eq!(escape_adb_input_text("a&b;c"), "a\\&b\\;c");
+        assert_eq!(escape_adb_input_text("line1\r\nline2"), "line1line2");
+    }
+
+    #[test]
+    fn test_validators_and_png_magic() {
+        assert!(validate_package_name("com.android.chrome").is_ok());
+        assert!(validate_package_name("com.app/com.app.Main").is_ok());
+        assert!(validate_package_name("com.app; rm -rf /").is_err());
+        assert!(validate_package_name("   ").is_err());
+
+        assert_eq!(validate_keycode("home").unwrap(), "KEYCODE_HOME");
+        assert_eq!(validate_keycode("KEYCODE_BACK").unwrap(), "KEYCODE_BACK");
+        assert_eq!(validate_keycode("26").unwrap(), "26");
+        assert!(validate_keycode("HOME; echo pwn").is_err());
+
+        assert!(is_valid_png(b"\x89PNG\r\n\x1a\n\x00\x00"));
+        assert!(!is_valid_png(b"not a png file"));
     }
 
     #[test]

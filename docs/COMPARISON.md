@@ -20,11 +20,11 @@ To compare like with like: **MirrorPilot + the scrcpy download ≈ 13.6 MiB**.
 
 ## MirrorPilot itself (measured)
 
-Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure-Desktop.ps1 -Samples 7` on a release build of the MirrorPilot redesign (commit `d5c589b`). Raw numbers: [`benchmarks/2026-12-11-desktop.json`](benchmarks/2026-12-11-desktop.json).
+Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure-Desktop.ps1 -Samples 7` on a release build of the MirrorPilot redesign (commit `d5c589b`; simulated: empty profile, no phones). Raw numbers: [`benchmarks/2026-12-11-desktop.json`](benchmarks/2026-12-11-desktop.json). The README's [Measurements](../README.md#measurements) section has a second, larger run (3 × 9 samples, renamed programs) with 45 MiB idle memory (its timings were taken on a busy PC; a quieter run measured 284 ms start-up). The README and landing page quote that run.
 
 | What | Result | How |
 | :-- | --: | :-- |
-| App size on disk | **5.0 MiB** (GUI 3.5 MiB + CLI 1.5 MiB), plus 0.8 MiB for the two `adb-mirror` compatibility shims | file sizes of the `.exe` files |
+| Programs on disk | **5.76 MiB**: GUI 3.5 MiB + CLI 1.5 MiB + 0.8 MiB for the two `adb-mirror` launchers | file sizes of the `.exe` files |
 | Both files zipped | 2.2 MiB | `Compress-Archive` |
 | Memory while idle | **42 MiB** private (median of 7) | first-run screen, no phones, 2.5 s after start |
 | Time until the window responds | **248 ms** median (215–328) | process start → `WaitForInputIdle` |
@@ -71,7 +71,7 @@ Sources: [scrcpy README](https://github.com/Genymobile/scrcpy/blob/master/README
 
 ## Where MirrorPilot is different
 
-- **Small and native.** One 5 MiB app; no browser engine inside.
+- **Small and native.** Under 6 MiB of programs; no browser engine inside.
 - **AI agents with a human in charge.** Any MCP app (Claude Desktop, Claude Code, Cursor, Codex, Antigravity) can see and control your phones. New installs start with agents paused. One click takes over. Switches limit what agents may do and on which phones, and every action is logged.
 - **Automations without code**, with a recorder and a scheduler, and the same automations available from the command line and to agents.
 - **Scriptable.** Every CLI command can print JSON for PowerShell or other tools.

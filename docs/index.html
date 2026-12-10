@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MirrorPilot: see, control and automate your Android phones from Windows</title>
-<meta name="description" content="Free Windows app to mirror and control one or many Android phones, run no-code automations, and let AI agents help while you stay in charge. 5 MiB, native, MIT licensed.">
+<meta name="description" content="Free Windows app to mirror and control one or many Android phones, run no-code automations, and let AI agents help while you stay in charge. Under 6 MiB, native, MIT licensed.">
 <meta property="og:title" content="MirrorPilot: Mirror. Control. Automate.">
 <meta property="og:description" content="See and control all your Android phones from one small Windows app. Group control, no-code automations, and AI agents that you supervise.">
 <meta property="og:image" content="assets/social-preview.png">
@@ -302,9 +302,9 @@ mirrorpilot run "Morning app check" --json</code></pre>
 
       <div class="stats" role="list">
         <div class="stat" role="listitem"><b>2.9 MiB</b><span>download (v0.7.0 zip, per GitHub Releases API)</span></div>
-        <div class="stat" role="listitem"><b>5.0 MiB</b><span>app on disk, measured</span></div>
-        <div class="stat" role="listitem"><b>42 MiB</b><span>memory when idle, measured</span></div>
-        <div class="stat" role="listitem"><b>0.25 s</b><span>until the window responds</span></div>
+        <div class="stat" role="listitem"><b>5.8 MiB</b><span>programs on disk, measured</span></div>
+        <div class="stat" role="listitem"><b>≈ 45 MiB</b><span>memory when idle, measured</span></div>
+        <div class="stat" role="listitem"><b>&lt; 0.3 s</b><span>to a usable window (quiet PC), measured</span></div>
       </div>
 
       <div class="table-wrap">
@@ -335,7 +335,7 @@ mirrorpilot run "Morning app check" --json</code></pre>
           <li><b>Camera or virtual-display mirroring</b>: scrcpy itself.</li>
         </ul></div>
         <div class="card"><h3>Pick MirrorPilot for…</h3><ul>
-          <li>A small, fast Windows app with no browser engine inside.</li>
+          <li>A small, fast Windows app (5.8 MiB) with no browser engine inside.</li>
           <li>AI agents that can only act when you allow it.</li>
           <li>Scheduled automations, also usable from scripts.</li>
           <li>Everything free, with no paid tier.</li>
@@ -394,7 +394,7 @@ args = ["mcp"]</code></pre>
       <details><summary>My phone shows as "unauthorized".</summary><p>Unlock the phone and look for the "Allow USB debugging?" prompt. Tick <i>Always allow from this computer</i> and tap <b>Allow</b>. If no prompt appears, unplug and plug the cable back in, or turn USB debugging off and on.</p></details>
       <details><summary>I can see the screen but taps don't work (Xiaomi / Redmi / POCO).</summary><p>Xiaomi phones need a second switch: Developer options → <b>USB debugging (Security settings)</b>. Turn it on, then restart the phone once.</p></details>
       <details><summary>Can I use Wi-Fi instead of a cable?</summary><p>Yes. Plug in once and choose <b>⋯ → Switch to Wi-Fi</b> on the phone's card, then unplug. On Android 11+ you can skip the cable: <b>Add device → Pair with code</b>, using the code from the phone's <i>Wireless debugging</i> screen. Turn on <i>Smoother over Wi-Fi</i> in Settings if it feels laggy.</p></details>
-      <details><summary>How many phones can I run at once?</summary><p>The app itself uses about 42 MiB. Each mirrored phone adds a scrcpy window of roughly 60 MiB, and about 4 Mbit/s over Wi-Fi. Ten phones are fine on a normal PC; for more, use powered USB hubs and lower the resolution in Settings, or run automations without mirror windows from the command line.</p></details>
+      <details><summary>How many phones can I run at once?</summary><p>The app itself uses about 45 MiB. Each mirrored phone adds a scrcpy window of roughly 62 MiB, and about 4 Mbit/s over Wi-Fi. Ten phones are fine on a normal PC; for more, use powered USB hubs and lower the resolution in Settings, or run automations without mirror windows from the command line.</p></details>
       <details><summary>Can an AI agent do something I didn't allow?</summary><p>Not through MirrorPilot. While agents are paused, every action is refused. When allowed, they're limited by the switches on the AI Agents page (control, installs and automations, which phones). Every action is logged there. Found a way around it? Please <a href="https://github.com/Kokfu/adb-mirror/security/advisories/new">report it privately</a>.</p></details>
       <details><summary>Mac or Linux?</summary><p>Not yet; MirrorPilot is Windows-only. scrcpy, QtScrcpy and Escrcpy all run on Mac and Linux.</p></details>
       <details><summary>Where is the full manual?</summary><p>See the <a href="https://github.com/Kokfu/adb-mirror/blob/main/GUIDE.md">guide</a> for every setting, keyboard shortcut, Wi-Fi tips and the full command list.</p></details>

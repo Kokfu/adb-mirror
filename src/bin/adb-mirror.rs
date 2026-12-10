@@ -1,4 +1,4 @@
-use adb_mirror::automation::{load_automations, run_automation};
+use adb_mirror::automation::{detect_foreground_app, load_automations, run_automation};
 use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
     broadcast_launch_app, broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized,
@@ -122,6 +122,12 @@ enum Commands {
     Broadcast {
         #[command(subcommand)]
         action: BroadcastAction,
+    },
+
+    /// Show the currently open foreground app/game package name on connected device(s)
+    CurrentApp {
+        /// Optional specific device serial (checks all online devices if omitted)
+        serial: Option<String>,
     },
 
     /// List all saved no-code automations
@@ -823,6 +829,36 @@ fn main() -> ExitCode {
                 }
                 Err(e) => print_err(cli.json, &e),
             }
+        }
+
+        Commands::CurrentApp { serial } => {
+            let targets = match serial {
+                Some(s) => vec![s],
+                None => match resolve_target_serials(&[]) {
+                    Ok(t) => t,
+                    Err(e) => return print_err(cli.json, &e),
+                },
+            };
+            let mut rows = Vec::new();
+            for s in targets {
+                match detect_foreground_app(&s) {
+                    Ok(pkg) => rows.push(json!({ "serial": s, "package": pkg })),
+                    Err(e) => rows.push(json!({ "serial": s, "package": null, "error": e })),
+                }
+            }
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({ "ok": true, "devices": rows })).unwrap()
+                );
+            } else {
+                for r in &rows {
+                    let s = r["serial"].as_str().unwrap_or("");
+                    let p = r["package"].as_str().unwrap_or("(locked / none)");
+                    println!("{s:<24} {p}");
+                }
+            }
+            ExitCode::SUCCESS
         }
 
         Commands::Automations => {

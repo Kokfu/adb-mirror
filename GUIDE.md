@@ -74,7 +74,7 @@ Open the **`Automations`** tab at the top of **ADB Mirror** to create and run mu
    - Click **`Stop Rec`**, choose **`Repeat` (`1x`–`20x`)**, and click **`Run`** to replay across all checked devices concurrently.
 3. **Add Visual Blocks Manually (`+ Add Step`)**:
    - **`+ Website`** — Open any URL directly in Chrome (bypasses browser/Dual-Apps choosers).
-   - **`+ App/Game`** — Launch any installed app/game by package name (click **`Load Apps`** to pick from a dropdown loaded from your phone!).
+   - **`+ App/Game`** — Launch any installed app/game by package name. **Easiest way (no guessing!):** open the app or game on your phone, then click **`Use Open App`** right on the step card to auto-fill its exact package ID — or click **`Load Apps`** to pick from your installed packages!
    - **`+ Tap Text`** / **`+ Wait Text`** — Size-independent! Finds and taps buttons/links by visible label on each phone's own layout.
    - **`+ Scroll`**, **`+ Type`**, **`+ Button`**, **`+ Wait`**, **`+ Shot`** — Reorder with **`^`/`v`**, delete with **`x`**, and stop anytime with **`Stop`**.
 4. **Shared with CLI & AI Agents**: Every routine saves to `%LOCALAPPDATA%\adb-mirror\automations.json`, so you or an AI agent can also run it via `adb-mirror run "Routine Name" --json`.

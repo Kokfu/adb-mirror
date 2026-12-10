@@ -18,13 +18,27 @@ Double-click one Desktop shortcut to mirror **1, 3, or 10+ Android phones concur
 
 Unlike Electron wrappers that ship an entire Chromium browser + Node.js runtime, **ADB Mirror** compiles to two tiny native Windows binaries and lets `scrcpy` handle video directly over Direct3D11 hardware decoding.
 
-| Metric | **ADB Mirror (Rust)** | Typical Electron `scrcpy` GUI | Typical Qt / Flutter GUI |
+| Metric | **ADB Mirror (Rust `v0.4`)** | Typical Electron `scrcpy` GUI | Typical Qt / Flutter GUI |
 | :--- | :---: | :---: | :---: |
-| **Total Disk Size** | **5.22 MB** (`4.21 MB` GUI + `1.01 MB` CLI) | ~180 – 300 MB | ~50 – 110 MB |
+| **Total Disk Size** | **5.6 MB** (`4.45 MB` GUI + `1.17 MB` CLI) | ~180 – 300 MB | ~50 – 110 MB |
 | **Runtime Dependencies** | **None** (uses your existing `adb` + `scrcpy`) | Bundled Chromium + Node.js | Qt / Flutter runtime DLLs |
-| **GUI Private RAM (Idle)** | **~47 MB** (1 native process, ~0% CPU) | ~250 – 450 MB (4–6 processes) | ~80 – 150 MB |
-| **3 Mirrored Phones + GUI** | **~231 MB total Private RAM** (~61 MB per `scrcpy`) | ~450 – 650+ MB | ~280 – 350 MB |
+| **GUI Private RAM (Idle)** | **~58 MB** (1 native process, ~0% CPU) | ~250 – 450 MB (4–6 processes) | ~80 – 150 MB |
+| **3 Mirrored Phones + GUI** | **~255 MB total Private RAM** (~61 MB per `scrcpy`) | ~450 – 650+ MB | ~280 – 350 MB |
+| **Headless Automation (No Windows)** | **~15 MB total RAM** (even for 10–30 devices) | N/A | N/A |
 | **AI Agent / Script CLI** | **Built-in (`--json`, shared live state)** | Rarely built-in | Rarely built-in |
+
+### Scaling Estimate for Multiple Devices
+
+Formula: **Total Private RAM ≈ `70 MB` (GUI + `adb`) + `N × 61 MB` (at `1024px / 4M`)** *(or `N × 45 MB` at `800px / 30fps`)*.
+
+| Mirrored Devices (`N`) | Est. Private RAM (`1024px`) | Est. Private RAM (`800px / 30fps`) | Wi-Fi Bandwidth (`4 Mbps` ea) | Recommended Setup |
+| :---: | :---: | :---: | :---: | :--- |
+| **1** | ~131 MB | ~115 MB | ~4 Mbps | USB or Wi-Fi (default) |
+| **3** *(measured)* | **~255 MB** | ~205 MB | ~12 Mbps | 5 GHz Wi-Fi or USB |
+| **5** | ~375 MB | ~295 MB | ~20 Mbps | 5 GHz Wi-Fi (`Wi-Fi optimize` ON) |
+| **10** | ~680 MB | ~520 MB | ~40 Mbps | 5 GHz Wi-Fi (`800px / 30fps`) or powered USB hub |
+| **20** | ~1.29 GB | ~970 MB | ~80 Mbps | Powered USB 3.0 hubs + `800px / 30fps` |
+| **30** | ~1.90 GB | ~1.42 GB | ~120 Mbps | Powered USB hubs + 16 GB+ PC RAM (or headless `adb-mirror run` ≈ **15 MB**) |
 
 *Measured on Windows 11 x64 (`v0.3.0`) mirroring 3 concurrent Wi-Fi Android phones (720×1612, 1080×2340, 1080×2400) via `scrcpy 4.1`.*
 
@@ -32,7 +46,7 @@ Unlike Electron wrappers that ship an entire Chromium browser + Node.js runtime,
 
 ## Key Features
 
-- **No-Code Visual Automations & Macro Recorder (`Automations` tab)** — Build multi-device workflows without writing a single line of code! Pick a starter template, click **`+ Add Step`** (*Open Website*, *Open App/Game* with live phone app picker, *Tap by Text*, *Wait for Text*, *Scroll/Page*, *Type*, *Button*, *Wait*, *Screenshot*), or click **`Record`** to capture your live clicks/swipes/scrolls/typing from any mirrored phone window and replay them across all checked phones (`1x`–`20x` loops).
+- **No-Code Visual Automations & Macro Recorder (`Automations` tab)** — Build multi-device workflows without writing a single line of code! Pick a starter template, click **`+ Add Step`** (*Open Website*, *Open App/Game* with 1-click **`Use Open App`** auto-detect & live phone app picker, *Tap by Text*, *Wait for Text*, *Scroll/Page*, *Type*, *Button*, *Wait*, *Screenshot*), or click **`Record`** to capture your live clicks/swipes/scrolls/typing from any mirrored phone window and replay them across all checked phones (`1x`–`20x` loops).
 - **1-Click Multi-Device Concurrent Mirroring** — Dedicated non-overlapping `--port` ranges per device prevent tunnel collisions when launching multiple phones at once (`Mirror All` / `Stop All`), with automatic side-by-side window placement and a 1-click **`Tile`** button.
 - **Real-Time Multi-Device Sync Control** — Toggle **`Sync Control: ON`** and click, long-press, drag/swipe, scroll, right-click (Back), middle-click (Home), or type inside **any** synced `scrcpy` window to replicate the exact same action simultaneously across all other checked phones. Uses normalized coordinates (`0.0..1.0 × wm size`), so it works even across mixed screen resolutions.
 - **Custom Phone Names & Masked Private Notes** — Rename any phone (`Rename`) and store a local masked note/PIN beside each device (`Show` / `Hide` / `Copy` / `Edit`, stored strictly locally in `%LOCALAPPDATA%\adb-mirror\config.json`).
@@ -52,7 +66,7 @@ winget install Genymobile.scrcpy Google.PlatformTools
 ```
 
 ### Option 1: Pre-Built Release (Recommended — No Rust Required)
-1. Download **`adb-mirror-v0.4.0-windows-x64.zip`** from the [**Latest Release**](https://github.com/Kokfu/adb-mirror/releases/latest).
+1. Download **`adb-mirror-v0.4.1-windows-x64.zip`** from the [**Latest Release**](https://github.com/Kokfu/adb-mirror/releases/latest).
 2. Extract the zip folder.
 3. Right-click **`install.ps1`** → **Run with PowerShell** (or run in PowerShell):
    ```powershell
@@ -86,6 +100,7 @@ adb-mirror broadcast tap 0.5 0.5 --json           # Tap center of all online dev
 adb-mirror broadcast key HOME --json              # Press Home on all online devices simultaneously
 adb-mirror automations --json                     # List saved no-code automations
 adb-mirror run "Browse Website & Scroll" --json   # Run a saved automation across all online devices
+adb-mirror current-app --json                     # Detect currently open app/game package on phones
 adb-mirror stop --all --json                      # Stop all active mirror sessions
 ```
 

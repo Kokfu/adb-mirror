@@ -283,6 +283,70 @@ pub fn save_automations(list: &[Automation]) -> Result<(), String> {
     atomic_write(&automations_path(), json.as_bytes())
 }
 
+/// Extracts the foreground package name from `dumpsys window` output across Android 10–15 OEMs.
+pub fn parse_foreground_package(dumpsys: &str) -> Option<String> {
+    for line in dumpsys.lines() {
+        if !line.contains("mCurrentFocus=") && !line.contains("mFocusedApp=") {
+            continue;
+        }
+        // Look for tokens like `com.gof.global/com.unity3d.player.MyMainPlayerActivity`
+        for token in line.split_whitespace() {
+            let cleaned = token.trim_matches(|c| c == '{' || c == '}' || c == ',');
+            if let Some((pkg, activity)) = cleaned.split_once('/') {
+                if !pkg.is_empty()
+                    && !activity.is_empty()
+                    && pkg.contains('.')
+                    && pkg
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+                {
+                    return Some(pkg.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_launcher_package(pkg: &str) -> bool {
+    let lower = pkg.to_ascii_lowercase();
+    lower.contains("launcher")
+        || lower == "com.miui.home"
+        || lower == "com.sec.android.app.launcher"
+        || lower == "com.oppo.launcher"
+        || lower == "com.android.systemui"
+}
+
+/// Detects the currently open foreground app/game package on a single device.
+pub fn detect_foreground_app(serial: &str) -> Result<Option<String>, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let out = new_hidden_command(&adb)
+        .args(["-s", serial, "shell", "dumpsys", "window"])
+        .output()
+        .map_err(|e| format!("Failed to inspect foreground app: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(parse_foreground_package(&text))
+}
+
+/// Scans online devices and returns `(serial, package)` of an open app/game,
+/// preferring a real open app/game over a Home launcher screen.
+pub fn detect_any_open_app(serials: &[String]) -> Result<(String, String), String> {
+    let mut fallback: Option<(String, String)> = None;
+    for serial in serials {
+        if let Ok(Some(pkg)) = detect_foreground_app(serial) {
+            if !is_launcher_package(&pkg) {
+                return Ok((serial.clone(), pkg));
+            }
+            if fallback.is_none() {
+                fallback = Some((serial.clone(), pkg));
+            }
+        }
+    }
+    fallback.ok_or_else(|| {
+        "No open app detected (unlock a phone and open the app/game you want first).".to_string()
+    })
+}
+
 /// Lists user-installed third-party packages (plus Chrome/Settings) from a connected device
 /// so non-coders can pick apps/games from a dropdown instead of memorizing package IDs.
 pub fn list_device_packages(serial: &str) -> Result<Vec<String>, String> {
@@ -477,5 +541,20 @@ mod tests {
         assert_eq!(s.summary(), "Tap (50%, 25%)");
         let w = AutomationStep::Wait { ms: 1500 };
         assert_eq!(w.summary(), "Wait 1.5s");
+    }
+
+    #[test]
+    fn test_parse_foreground_package() {
+        let oppo = "  mCurrentFocus=Window{5fdd1 u0 com.gof.global/com.unity3d.player.MyMainPlayerActivity}\n";
+        assert_eq!(parse_foreground_package(oppo), Some("com.gof.global".to_string()));
+
+        let huawei = "  mFocusedApp=AppWindowToken{23f4b1f token=Token{4ccbebe ActivityRecord{9e71937 u0 com.huawei.android.launcher/.unihome.UniHomeLauncher t1}}}\n";
+        assert_eq!(
+            parse_foreground_package(huawei),
+            Some("com.huawei.android.launcher".to_string())
+        );
+
+        let locked = "  mCurrentFocus=null\n  mFocusedApp=null\n";
+        assert_eq!(parse_foreground_package(locked), None);
     }
 }

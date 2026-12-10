@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use adb_mirror::automation::{
-    list_device_packages, load_automations, run_automation, save_automations, Automation,
-    AutomationStep, StepExecutionReport,
+    detect_any_open_app, list_device_packages, load_automations, run_automation, save_automations,
+    Automation, AutomationStep, StepExecutionReport,
 };
 use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
@@ -65,6 +65,11 @@ enum WorkerCmd {
         query: String,
     },
     LoadPackages(String),
+    DetectOpenApp {
+        serials: Vec<String>,
+        auto_idx: usize,
+        step_idx: usize,
+    },
 }
 
 enum WorkerEvent {
@@ -77,6 +82,11 @@ enum WorkerEvent {
         message: String,
     },
     PackagesLoaded(Vec<String>),
+    OpenAppDetected {
+        auto_idx: usize,
+        step_idx: usize,
+        package: String,
+    },
     AutomationProgress {
         loop_index: u32,
         step_index: usize,
@@ -425,6 +435,29 @@ impl MirrorApp {
                             });
                         }
                     },
+                    WorkerCmd::DetectOpenApp {
+                        serials,
+                        auto_idx,
+                        step_idx,
+                    } => match detect_any_open_app(&serials) {
+                        Ok((serial, package)) => {
+                            let _ = evt_tx.send(WorkerEvent::OpenAppDetected {
+                                auto_idx,
+                                step_idx,
+                                package: package.clone(),
+                            });
+                            let _ = evt_tx.send(WorkerEvent::Toast {
+                                ok: true,
+                                message: format!("Detected open app '{package}' from {serial}"),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = evt_tx.send(WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            });
+                        }
+                    },
                 }
                 ctx.request_repaint();
             }
@@ -639,6 +672,20 @@ impl MirrorApp {
                 }
                 WorkerEvent::PackagesLoaded(pkgs) => {
                     self.installed_packages = pkgs;
+                }
+                WorkerEvent::OpenAppDetected {
+                    auto_idx,
+                    step_idx,
+                    package,
+                } => {
+                    if let Some(auto) = self.automations.get_mut(auto_idx) {
+                        if let Some(AutomationStep::LaunchApp { package: slot }) =
+                            auto.steps.get_mut(step_idx)
+                        {
+                            *slot = package;
+                            self.persist_automations();
+                        }
+                    }
                 }
                 WorkerEvent::AutomationProgress {
                     loop_index,
@@ -2394,6 +2441,7 @@ impl MirrorApp {
         let mut move_up: Option<usize> = None;
         let mut move_down: Option<usize> = None;
         let mut remove_idx: Option<usize> = None;
+        let mut detect_app_for_step: Option<usize> = None;
         let pkgs = self.installed_packages.clone();
 
         let step_count = self.automations[self.selected_auto_idx].steps.len();
@@ -2455,7 +2503,12 @@ impl MirrorApp {
                                     );
 
                                     ui.add_enabled_ui(!self.auto_running, |ui| {
-                                        modified |= render_step_editor(ui, idx, step, &pkgs);
+                                        let (chg, want_detect) =
+                                            render_step_editor(ui, idx, step, &pkgs);
+                                        modified |= chg;
+                                        if want_detect {
+                                            detect_app_for_step = Some(idx);
+                                        }
                                     });
 
                                     ui.with_layout(
@@ -2540,6 +2593,17 @@ impl MirrorApp {
                 }
             });
 
+        if let Some(step_idx) = detect_app_for_step {
+            if targets.is_empty() {
+                self.set_toast(false, "Connect and unlock a phone with the app/game open first.");
+            } else {
+                self.send(WorkerCmd::DetectOpenApp {
+                    serials: targets,
+                    auto_idx: self.selected_auto_idx,
+                    step_idx,
+                });
+            }
+        }
         let steps = &mut self.automations[self.selected_auto_idx].steps;
         if let Some(i) = move_up {
             steps.swap(i, i - 1);
@@ -2591,8 +2655,9 @@ fn render_step_editor(
     idx: usize,
     step: &mut AutomationStep,
     installed_packages: &[String],
-) -> bool {
+) -> (bool, bool) {
     let mut changed = false;
+    let mut want_detect_open_app = false;
     match step {
         AutomationStep::OpenUrl { url, browser } => {
             changed |= ui
@@ -2624,13 +2689,29 @@ fn render_step_editor(
                 .add(
                     egui::TextEdit::singleline(package)
                         .hint_text("com.example.app")
-                        .desired_width(185.0),
+                        .desired_width(165.0),
                 )
                 .changed();
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new("Use Open App")
+                            .size(10.5)
+                            .color(egui::Color32::from_rgb(134, 239, 172)),
+                    )
+                    .corner_radius(4.0),
+                )
+                .on_hover_text(
+                    "Open the app/game on your phone first, then click here to auto-fill its exact package ID",
+                )
+                .clicked()
+            {
+                want_detect_open_app = true;
+            }
             if !installed_packages.is_empty() {
                 egui::ComboBox::from_id_salt(("pkg_cb", idx))
                     .selected_text("Pick...")
-                    .width(72.0)
+                    .width(64.0)
                     .show_ui(ui, |ui| {
                         for p in installed_packages {
                             if ui.selectable_label(package == p, p).clicked() {
@@ -2793,7 +2874,7 @@ fn render_step_editor(
             );
         }
     }
-    changed
+    (changed, want_detect_open_app)
 }
 
 fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {

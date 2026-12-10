@@ -7,8 +7,8 @@
 use crate::{
     app_data_dir, atomic_write, broadcast_click_text, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized, broadcast_tap_normalized,
-    broadcast_text, broadcast_wait_text, capture_screenshot, find_adb, new_hidden_command,
-    BroadcastResult,
+    broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
+    new_hidden_command, BroadcastResult,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -21,6 +21,11 @@ use std::time::Duration;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AutomationStep {
+    Unlock {
+        /// Optional override PIN/password; if empty, uses each phone's own saved Note/PIN
+        #[serde(default)]
+        pin: String,
+    },
     OpenUrl {
         url: String,
         #[serde(default)]
@@ -79,6 +84,7 @@ fn default_swipe_ms() -> u32 {
 impl AutomationStep {
     pub fn kind_label(&self) -> &'static str {
         match self {
+            AutomationStep::Unlock { .. } => "Wake & Unlock",
             AutomationStep::OpenUrl { .. } => "Open Website",
             AutomationStep::LaunchApp { .. } => "Open App / Game",
             AutomationStep::TapText { .. } => "Tap by Text",
@@ -95,6 +101,13 @@ impl AutomationStep {
 
     pub fn summary(&self) -> String {
         match self {
+            AutomationStep::Unlock { pin } => {
+                if pin.trim().is_empty() {
+                    "Wake & Unlock (using each phone's saved Note/PIN)".to_string()
+                } else {
+                    "Wake & Unlock (custom PIN)".to_string()
+                }
+            }
             AutomationStep::OpenUrl { url, browser } => {
                 if browser.trim().is_empty() {
                     format!("Open {url}")
@@ -153,6 +166,9 @@ pub struct Automation {
     pub description: String,
     #[serde(default = "default_repeat")]
     pub repeat: u32,
+    /// Optional per-automation excluded device serials (unchecked devices in the Run On selector)
+    #[serde(default)]
+    pub excluded_serials: Vec<String>,
     pub steps: Vec<AutomationStep>,
 }
 
@@ -192,12 +208,11 @@ pub fn default_starter_automations() -> Vec<Automation> {
         Automation {
             id: "template-browse-rust".to_string(),
             name: "Browse Website & Scroll".to_string(),
-            description: "Opens Wikipedia in Chrome on all phones, waits for load, scrolls smoothly, and saves screenshots.".to_string(),
+            description: "Wakes & unlocks phones, opens Wikipedia in Chrome, waits for load, scrolls smoothly, and saves screenshots.".to_string(),
             repeat: 1,
+            excluded_serials: Vec::new(),
             steps: vec![
-                AutomationStep::PressKey {
-                    keycode: "WAKEUP".to_string(),
-                },
+                AutomationStep::Unlock { pin: String::new() },
                 AutomationStep::OpenUrl {
                     url: "https://en.m.wikipedia.org/wiki/Rust_(programming_language)".to_string(),
                     browser: "chrome".to_string(),
@@ -224,12 +239,11 @@ pub fn default_starter_automations() -> Vec<Automation> {
         Automation {
             id: "template-open-chrome-search".to_string(),
             name: "Open Google & Screenshot".to_string(),
-            description: "Opens Google in Chrome across all checked phones, pauses, and captures screenshots.".to_string(),
+            description: "Wakes & unlocks phones, opens Google in Chrome, pauses, and captures screenshots.".to_string(),
             repeat: 1,
+            excluded_serials: Vec::new(),
             steps: vec![
-                AutomationStep::PressKey {
-                    keycode: "WAKEUP".to_string(),
-                },
+                AutomationStep::Unlock { pin: String::new() },
                 AutomationStep::OpenUrl {
                     url: "https://www.google.com".to_string(),
                     browser: "chrome".to_string(),
@@ -241,12 +255,11 @@ pub fn default_starter_automations() -> Vec<Automation> {
         Automation {
             id: "template-home-reset".to_string(),
             name: "Clean Return Home".to_string(),
-            description: "Wakes all phones, returns to Home screen, and flips cleanly to Page 2 and back.".to_string(),
+            description: "Wakes & unlocks phones, returns to Home screen, and flips cleanly to Page 2 and back.".to_string(),
             repeat: 1,
+            excluded_serials: Vec::new(),
             steps: vec![
-                AutomationStep::PressKey {
-                    keycode: "WAKEUP".to_string(),
-                },
+                AutomationStep::Unlock { pin: String::new() },
                 AutomationStep::PressKey {
                     keycode: "HOME".to_string(),
                 },
@@ -394,6 +407,14 @@ fn summarize_broadcast(results: Result<Vec<BroadcastResult>, String>) -> (bool, 
 
 pub fn execute_step(serials: &[String], step: &AutomationStep) -> (bool, String) {
     match step {
+        AutomationStep::Unlock { pin } => {
+            let opt_pin = if pin.trim().is_empty() {
+                None
+            } else {
+                Some(pin.as_str())
+            };
+            summarize_broadcast(broadcast_unlock(serials, opt_pin))
+        }
         AutomationStep::OpenUrl { url, browser } => {
             let pkg = if browser.trim().is_empty() {
                 None

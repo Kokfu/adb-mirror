@@ -46,7 +46,7 @@ Formula: **Total Private RAM ≈ `70 MB` (GUI + `adb`) + `N × 61 MB` (at `1024p
 
 ## Key Features
 
-- **No-Code Visual Automations & Macro Recorder (`Automations` tab)** — Build multi-device workflows without writing a single line of code! Pick a starter template, click **`+ Add Step`** (*Open Website*, *Open App/Game* with 1-click **`Use Open App`** auto-detect & live phone app picker, *Tap by Text*, *Wait for Text*, *Scroll/Page*, *Type*, *Button*, *Wait*, *Screenshot*), or click **`Record`** to capture your live clicks/swipes/scrolls/typing from any mirrored phone window and replay them across all checked phones (`1x`–`20x` loops).
+- **No-Code Visual Automations & Macro Recorder (`Automations` tab)** — Build multi-device workflows without writing a single line of code! Pick which exact phones to run on (**`Run On:`** checkboxes saved per routine), start with **`+ Unlock`** (wakes, swipes up, and automatically enters each phone's saved Note/PIN if locked), add plain-English steps (*Open Website*, *Open App/Game* with 1-click **`Use Open App`** auto-detect & live phone app picker, *Tap by Text*, *Wait for Text*, *Scroll/Page*, *Type*, *Button*, *Wait*, *Screenshot*), or click **`Record`** to capture live actions from any mirrored phone window and replay them (`1x`–`20x` loops).
 - **1-Click Multi-Device Concurrent Mirroring** — Dedicated non-overlapping `--port` ranges per device prevent tunnel collisions when launching multiple phones at once (`Mirror All` / `Stop All`), with automatic side-by-side window placement and a 1-click **`Tile`** button.
 - **Real-Time Multi-Device Sync Control** — Toggle **`Sync Control: ON`** and click, long-press, drag/swipe, scroll, right-click (Back), middle-click (Home), or type inside **any** synced `scrcpy` window to replicate the exact same action simultaneously across all other checked phones. Uses normalized coordinates (`0.0..1.0 × wm size`), so it works even across mixed screen resolutions.
 - **Custom Phone Names & Masked Private Notes** — Rename any phone (`Rename`) and store a local masked note/PIN beside each device (`Show` / `Hide` / `Copy` / `Edit`, stored strictly locally in `%LOCALAPPDATA%\adb-mirror\config.json`).
@@ -66,7 +66,7 @@ winget install Genymobile.scrcpy Google.PlatformTools
 ```
 
 ### Option 1: Pre-Built Release (Recommended — No Rust Required)
-1. Download **`adb-mirror-v0.4.1-windows-x64.zip`** from the [**Latest Release**](https://github.com/Kokfu/adb-mirror/releases/latest).
+1. Download **`adb-mirror-v0.5.0-windows-x64.zip`** from the [**Latest Release**](https://github.com/Kokfu/adb-mirror/releases/latest).
 2. Extract the zip folder.
 3. Right-click **`install.ps1`** → **Run with PowerShell** (or run in PowerShell):
    ```powershell
@@ -98,6 +98,7 @@ adb-mirror rename <serial> "Test Phone 1" --json  # Set custom nickname
 adb-mirror screenshot <serial> --out s.png --json # Capture PNG screenshot
 adb-mirror broadcast tap 0.5 0.5 --json           # Tap center of all online devices simultaneously
 adb-mirror broadcast key HOME --json              # Press Home on all online devices simultaneously
+adb-mirror broadcast unlock --json                # Wake, swipe up & unlock phones using each device's saved Note/PIN
 adb-mirror automations --json                     # List saved no-code automations
 adb-mirror run "Browse Website & Scroll" --json   # Run a saved automation across all online devices
 adb-mirror current-app --json                     # Detect currently open app/game package on phones

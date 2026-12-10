@@ -1716,6 +1716,203 @@ pub fn broadcast_click_text(
     Ok(results)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceLockState {
+    pub awake: bool,
+    pub locked: bool,
+}
+
+pub fn parse_lock_state(dumpsys: &str) -> DeviceLockState {
+    let asleep = dumpsys.contains("mWakefulness=Asleep")
+        || dumpsys.contains("mWakefulness=Dozing")
+        || dumpsys.contains("Display Power: state=OFF");
+    let locked = dumpsys.contains("mDreamingLockscreen=true")
+        || dumpsys.contains("isStatusBarKeyguard=true")
+        || dumpsys.contains("mShowingLockscreen=true")
+        || dumpsys.contains("mInputRestricted=true");
+    DeviceLockState {
+        awake: !asleep,
+        locked,
+    }
+}
+
+/// Extracts a PIN/password from a device's saved Note.
+/// Supports plain `"050111"` as well as `"PIN: 050111"` or `"pass=050111"`.
+pub fn extract_pin_from_note(note: &str) -> Option<String> {
+    let trimmed = note.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["pin:", "pin=", "pass:", "pass=", "password:", "password=", "pw:", "pw="] {
+        if let Some(pos) = lower.find(prefix) {
+            let rest = trimmed[pos + prefix.len()..].trim();
+            if let Some(tok) = rest.split_whitespace().next() {
+                if !tok.is_empty() {
+                    return Some(tok.to_string());
+                }
+            }
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+pub fn query_lock_state(adb: &Path, serial: &str) -> Result<DeviceLockState, String> {
+    let out = new_hidden_command(adb)
+        .args([
+            "-s",
+            serial,
+            "shell",
+            "dumpsys window | grep -E 'mDreamingLockscreen|isStatusBarKeyguard|mShowingLockscreen|mInputRestricted'; dumpsys power | grep -E 'mWakefulness=|Display Power:'",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to check lock state: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(parse_lock_state(&text))
+}
+
+/// Smart multi-device unlock:
+/// 1. Checks if each device is awake and unlocked first (skips safely so it never types into apps).
+/// 2. Wakes the screen (`KEYCODE_WAKEUP`) and swipes up to dismiss swipe-lock or open PIN prompt.
+/// 3. If still locked, enters either `override_pin` or that specific device's saved Note/PIN + Enter.
+pub fn broadcast_unlock(
+    serials: &[String],
+    override_pin: Option<&str>,
+) -> Result<Vec<BroadcastResult>, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let notes = load_config().device_notes;
+    let sizes: HashMap<String, (u32, u32)> = serials
+        .iter()
+        .map(|s| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340))))
+        .collect();
+    let custom_pin = override_pin
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut results = Vec::with_capacity(serials.len());
+
+    thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|serial| {
+                let adb_ref = &adb;
+                let device_pin = custom_pin.clone().or_else(|| {
+                    notes
+                        .get(serial)
+                        .and_then(|n| extract_pin_from_note(n))
+                });
+                let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
+
+                scope.spawn(move || {
+                    let initial = match query_lock_state(adb_ref, serial) {
+                        Ok(st) => st,
+                        Err(e) => {
+                            return BroadcastResult {
+                                serial: serial.clone(),
+                                ok: false,
+                                message: e,
+                            };
+                        }
+                    };
+
+                    if initial.awake && !initial.locked {
+                        return BroadcastResult {
+                            serial: serial.clone(),
+                            ok: true,
+                            message: "Already awake & unlocked".to_string(),
+                        };
+                    }
+
+                    // Step 1: Wake display if asleep/dozing
+                    if !initial.awake {
+                        let _ = new_hidden_command(adb_ref)
+                            .args(["-s", serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
+                            .output();
+                        thread::sleep(Duration::from_millis(600));
+                    }
+
+                    // Step 2: Swipe up to dismiss swipe-lock or reveal PIN/password prompt
+                    let (x1, y1) = map_normalized_coords(w, h, 0.50, 0.82, false);
+                    let (x2, y2) = map_normalized_coords(w, h, 0.50, 0.25, false);
+                    let _ = new_hidden_command(adb_ref)
+                        .args([
+                            "-s",
+                            serial,
+                            "shell",
+                            "input",
+                            "swipe",
+                            &x1.to_string(),
+                            &y1.to_string(),
+                            &x2.to_string(),
+                            &y2.to_string(),
+                            "260",
+                        ])
+                        .output();
+                    thread::sleep(Duration::from_millis(650));
+
+                    // Re-check if swipe alone unlocked the phone
+                    if let Ok(mid) = query_lock_state(adb_ref, serial) {
+                        if !mid.locked {
+                            return BroadcastResult {
+                                serial: serial.clone(),
+                                ok: true,
+                                message: "Unlocked (swipe)".to_string(),
+                            };
+                        }
+                    }
+
+                    // Step 3: Enter device PIN/password if available
+                    let Some(pin) = device_pin else {
+                        return BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: "Still locked — save PIN in device Note (Devices tab) or set PIN on Unlock step".to_string(),
+                        };
+                    };
+
+                    let escaped = escape_adb_input_text(&pin);
+                    let _ = new_hidden_command(adb_ref)
+                        .args([
+                            "-s",
+                            serial,
+                            "shell",
+                            &format!("input text {escaped} && input keyevent KEYCODE_ENTER"),
+                        ])
+                        .output();
+                    thread::sleep(Duration::from_millis(950));
+
+                    match query_lock_state(adb_ref, serial) {
+                        Ok(after) if !after.locked => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: true,
+                            message: "Unlocked with saved PIN".to_string(),
+                        },
+                        Ok(_) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: "PIN entered, but device still reports locked (check PIN or Xiaomi USB debugging Security settings)".to_string(),
+                        },
+                        Err(e) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: e,
+                        },
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            if let Ok(r) = h.join() {
+                results.push(r);
+            }
+        }
+    });
+
+    Ok(results)
+}
+
 pub fn launch_gui_detached() -> Result<(), String> {
     let current = env::current_exe().map_err(|e| e.to_string())?;
     let gui_name = if cfg!(windows) {
@@ -1889,5 +2086,37 @@ mod tests {
             Some((540, 300, "Settings shortcut".to_string()))
         );
         assert_eq!(find_ui_node_center(xml, "shortcut", true), None);
+    }
+
+    #[test]
+    fn test_parse_lock_state() {
+        let locked_asleep = "mInputRestricted=true mDreamingLockscreen=true mWakefulness=Asleep";
+        let st = parse_lock_state(locked_asleep);
+        assert!(!st.awake);
+        assert!(st.locked);
+
+        let xiaomi_dozing = "mInputRestricted=true mDreamingLockscreen=true mWakefulness=Dozing";
+        let st2 = parse_lock_state(xiaomi_dozing);
+        assert!(!st2.awake);
+        assert!(st2.locked);
+
+        let unlocked = "mInputRestricted=false mDreamingLockscreen=false mWakefulness=Awake";
+        let st3 = parse_lock_state(unlocked);
+        assert!(st3.awake);
+        assert!(!st3.locked);
+    }
+
+    #[test]
+    fn test_extract_pin_from_note() {
+        assert_eq!(extract_pin_from_note("050111"), Some("050111".to_string()));
+        assert_eq!(
+            extract_pin_from_note("PIN: 050111 (Xiaomi)"),
+            Some("050111".to_string())
+        );
+        assert_eq!(
+            extract_pin_from_note("pass=abc123"),
+            Some("abc123".to_string())
+        );
+        assert_eq!(extract_pin_from_note("   "), None);
     }
 }

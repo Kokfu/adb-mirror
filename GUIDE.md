@@ -66,8 +66,10 @@ When mirroring 2, 3, or more phones concurrently, you can control all of them at
 
 Open the **`Automations`** tab at the top of **ADB Mirror** to create and run multi-device routines completely visually — no Command Prompt or programming needed:
 
-1. **Try a Starter Template**: Pick **`Browse Website & Scroll`**, **`Open Google & Screenshot`**, or **`Clean Return Home`** from the **Routine** dropdown and click **`Run`**.
-2. **Record Your Actions Live (`Record`)**:
+1. **Pick Which Phones to Run On (`Run On:`)**: Right below the routine header, tick or untick individual phones (or click **`All`** / **`None`**). Your selection is saved separately for each routine!
+2. **Try a Starter Template**: Pick **`Browse Website & Scroll`**, **`Open Google & Screenshot`**, or **`Clean Return Home`** from the **Routine** dropdown and click **`Run`**.
+3. **Auto-Wake & Unlock (`+ Unlock`)**: Add **`+ Unlock`** as Step 1 of any routine (already included in starter templates). It checks if each phone is asleep/locked (skips safely if already unlocked), wakes the display, swipes up, and automatically enters each phone's own saved **Note/PIN** (from the `Devices` tab) if it has a lockscreen PIN!
+4. **Record Your Actions Live (`Record`)**:
    - Click **`+ New`** (or pick any routine), then click **`Record`**.
    - Click, swipe, scroll, right-click (Back), middle-click (Home), or type inside **any mirrored phone window**.
    - Every action automatically appears as a clean visual block (with pauses and grouped text!).

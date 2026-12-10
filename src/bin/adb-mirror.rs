@@ -2,10 +2,10 @@ use adb_mirror::automation::{detect_foreground_app, load_automations, run_automa
 use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
     broadcast_launch_app, broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized,
-    broadcast_tap_normalized, broadcast_text, broadcast_wait_text, capture_screenshot,
-    enable_wireless_adb, get_device_note, get_status, launch_gui_detached, list_devices,
-    load_config, open_screenshots_folder, set_device_alias, set_device_note, start_all,
-    start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
+    broadcast_tap_normalized, broadcast_text, broadcast_unlock, broadcast_wait_text,
+    capture_screenshot, enable_wireless_adb, get_device_note, get_status, launch_gui_detached,
+    list_devices, load_config, open_screenshots_folder, set_device_alias, set_device_note,
+    start_all, start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
@@ -242,6 +242,15 @@ enum BroadcastAction {
         /// Max wait timeout in seconds
         #[arg(long, default_value_t = 10)]
         timeout: u64,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+    /// Wake & unlock locked phones (swipe + each phone's saved Note/PIN or optional --pin)
+    Unlock {
+        /// Optional override PIN/password (if omitted, uses each phone's own saved Note)
+        #[arg(long)]
+        pin: Option<String>,
         /// Specific serials (defaults to all online devices)
         #[arg(long = "serial")]
         serials: Vec<String>,
@@ -802,6 +811,8 @@ fn main() -> ExitCode {
                     serials,
                 } => resolve_target_serials(&serials)
                     .and_then(|s| broadcast_wait_text(&s, &query, exact, timeout)),
+                BroadcastAction::Unlock { pin, serials } => resolve_target_serials(&serials)
+                    .and_then(|s| broadcast_unlock(&s, pin.as_deref())),
             };
 
             match res {
@@ -890,10 +901,6 @@ fn main() -> ExitCode {
             repeat,
             serials,
         } => {
-            let targets = match resolve_target_serials(&serials) {
-                Ok(t) => t,
-                Err(e) => return print_err(cli.json, &e),
-            };
             let list = load_automations();
             let q = name.trim().to_ascii_lowercase();
             let Some(auto) = list
@@ -909,6 +916,26 @@ fn main() -> ExitCode {
                     &format!("Automation '{name}' not found. Run 'adb-mirror automations' to list them."),
                 );
             };
+
+            let all_targets = match resolve_target_serials(&serials) {
+                Ok(t) => t,
+                Err(e) => return print_err(cli.json, &e),
+            };
+            // Respect the routine's saved device selection when --serial isn't explicitly provided
+            let targets: Vec<String> = if serials.is_empty() && !auto.excluded_serials.is_empty() {
+                all_targets
+                    .into_iter()
+                    .filter(|s| !auto.excluded_serials.contains(s))
+                    .collect()
+            } else {
+                all_targets
+            };
+            if targets.is_empty() {
+                return print_err(
+                    cli.json,
+                    "No target devices selected for this automation (enable devices in Automations tab or pass --serial).",
+                );
+            }
 
             let cancel = Arc::new(AtomicBool::new(false));
             let json_mode = cli.json;

@@ -7,10 +7,11 @@ use adb_mirror::automation::{
 use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
-    broadcast_scroll, capture_screenshot, enable_wireless_adb, find_adb, find_scrcpy,
-    forget_wifi_host, last_session_disconnected_unexpectedly, list_devices, load_config,
-    open_screenshots_folder, save_config, set_device_alias, set_device_note, start_all,
-    start_mirror, stop_all, stop_mirror, tile_mirror_windows, DeviceInfo, MirrorOptions, Transport,
+    broadcast_scroll, broadcast_unlock, capture_screenshot, enable_wireless_adb, find_adb,
+    find_scrcpy, forget_wifi_host, last_session_disconnected_unexpectedly, list_devices,
+    load_config, open_screenshots_folder, save_config, set_device_alias, set_device_note,
+    start_all, start_mirror, stop_all, stop_mirror, tile_mirror_windows, DeviceInfo, MirrorOptions,
+    Transport,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -64,6 +65,7 @@ enum WorkerCmd {
         serials: Vec<String>,
         query: String,
     },
+    BroadcastUnlock(Vec<String>),
     LoadPackages(String),
     DetectOpenApp {
         serials: Vec<String>,
@@ -419,6 +421,27 @@ impl MirrorApp {
                         };
                         let _ = evt_tx.send(ev);
                     }
+                    WorkerCmd::BroadcastUnlock(serials) => {
+                        let ev = match broadcast_unlock(&serials, None) {
+                            Ok(results) => {
+                                let ok_cnt = results.iter().filter(|r| r.ok).count();
+                                let detail = results
+                                    .iter()
+                                    .map(|r| format!("{}: {}", r.serial, r.message))
+                                    .collect::<Vec<_>>()
+                                    .join(" | ");
+                                WorkerEvent::Toast {
+                                    ok: ok_cnt == results.len(),
+                                    message: format!("Unlock {ok_cnt}/{}: {detail}", results.len()),
+                                }
+                            }
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
+                        };
+                        let _ = evt_tx.send(ev);
+                    }
                     WorkerCmd::LoadPackages(serial) => match list_device_packages(&serial) {
                         Ok(pkgs) => {
                             let count = pkgs.len();
@@ -720,13 +743,26 @@ impl MirrorApp {
         let _ = save_automations(&self.automations);
     }
 
+    fn selected_automation_targets(&self) -> Vec<String> {
+        let excluded = self
+            .automations
+            .get(self.selected_auto_idx)
+            .map(|a| a.excluded_serials.as_slice())
+            .unwrap_or(&[]);
+        self.devices
+            .iter()
+            .filter(|d| d.online && !excluded.contains(&d.serial))
+            .map(|d| d.serial.clone())
+            .collect()
+    }
+
     fn start_selected_automation(&mut self, ctx: &egui::Context) {
         if self.auto_running {
             return;
         }
-        let serials = self.synced_online_serials();
+        let serials = self.selected_automation_targets();
         if serials.is_empty() {
-            self.set_toast(false, "No checked online devices to run automation on.");
+            self.set_toast(false, "Select at least one online device in 'Run On' first.");
             return;
         }
         let Some(auto) = self.automations.get(self.selected_auto_idx).cloned() else {
@@ -1243,6 +1279,25 @@ impl eframe::App for MirrorApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            !targets.is_empty(),
+                                            egui::Button::new(
+                                                egui::RichText::new("Unlock")
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(egui::Color32::from_rgb(16, 152, 108))
+                                            .corner_radius(5.0),
+                                        )
+                                        .on_hover_text(
+                                            "Wake, swipe up, and unlock all checked devices using each device's saved Note/PIN",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.send(WorkerCmd::BroadcastUnlock(targets.clone()));
+                                    }
                                     for (lbl, keycode) in [
                                         ("Wake", "KEYCODE_WAKEUP"),
                                         ("Recents", "KEYCODE_APP_SWITCH"),
@@ -2058,7 +2113,6 @@ impl eframe::App for MirrorApp {
 
 impl MirrorApp {
     fn render_automations_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let targets = self.synced_online_serials();
         let is_recording = self.sync_ctrl.is_recording();
 
         if self.automations.is_empty() {
@@ -2067,6 +2121,7 @@ impl MirrorApp {
                 name: "My Automation".to_string(),
                 description: String::new(),
                 repeat: 1,
+                excluded_serials: Vec::new(),
                 steps: Vec::new(),
             });
             self.selected_auto_idx = 0;
@@ -2075,6 +2130,7 @@ impl MirrorApp {
         if self.selected_auto_idx >= self.automations.len() {
             self.selected_auto_idx = self.automations.len() - 1;
         }
+        let targets = self.selected_automation_targets();
 
         // Row 1: Automation selector + New / Duplicate / Delete
         ui.horizontal(|ui| {
@@ -2108,6 +2164,7 @@ impl MirrorApp {
                     name: format!("Custom Routine {n}"),
                     description: String::new(),
                     repeat: 1,
+                    excluded_serials: Vec::new(),
                     steps: Vec::new(),
                 });
                 self.selected_auto_idx = self.automations.len() - 1;
@@ -2325,7 +2382,80 @@ impl MirrorApp {
             }
         }
 
-        ui.add_space(8.0);
+        ui.add_space(6.0);
+
+        // Row 2.5: Per-Automation Device Selector ("Run On:")
+        let online_devices: Vec<(String, String)> = self
+            .devices
+            .iter()
+            .filter(|d| d.online)
+            .map(|d| (d.serial.clone(), d.display_name()))
+            .collect();
+
+        egui::Frame::NONE
+            .fill(egui::Color32::from_rgb(20, 24, 34))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgb(40, 48, 66),
+            ))
+            .corner_radius(7.0)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Run On:")
+                            .size(11.5)
+                            .strong()
+                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                    );
+                    if online_devices.is_empty() {
+                        ui.label(
+                            egui::RichText::new("No online devices connected")
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(100, 116, 139)),
+                        );
+                    } else {
+                        let auto = &mut self.automations[self.selected_auto_idx];
+                        if ui
+                            .add_enabled(!self.auto_running, egui::Button::new("All").small())
+                            .clicked()
+                        {
+                            auto.excluded_serials.clear();
+                            modified = true;
+                        }
+                        if ui
+                            .add_enabled(!self.auto_running, egui::Button::new("None").small())
+                            .clicked()
+                        {
+                            auto.excluded_serials =
+                                online_devices.iter().map(|(s, _)| s.clone()).collect();
+                            modified = true;
+                        }
+                        ui.separator();
+                        for (serial, name) in &online_devices {
+                            let mut checked = !auto.excluded_serials.contains(serial);
+                            if ui
+                                .add_enabled(
+                                    !self.auto_running,
+                                    egui::Checkbox::new(&mut checked, name),
+                                )
+                                .on_hover_text(serial)
+                                .changed()
+                            {
+                                if checked {
+                                    auto.excluded_serials.retain(|s| s != serial);
+                                } else if !auto.excluded_serials.contains(serial) {
+                                    auto.excluded_serials.push(serial.clone());
+                                }
+                                modified = true;
+                            }
+                        }
+                    }
+                });
+            });
+
+        ui.add_space(6.0);
 
         // Row 3: "+ Add Step" plain-English visual chip palette
         ui.horizontal_wrapped(|ui| {
@@ -2337,6 +2467,16 @@ impl MirrorApp {
             );
             let mut add_step: Option<AutomationStep> = None;
             let enabled = !self.auto_running;
+
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ Unlock").corner_radius(5.0))
+                .on_hover_text(
+                    "Wake screen, swipe up, and automatically enter each phone's saved Note/PIN if locked",
+                )
+                .clicked()
+            {
+                add_step = Some(AutomationStep::Unlock { pin: String::new() });
+            }
 
             if ui
                 .add_enabled(enabled, egui::Button::new("+ Website").corner_radius(5.0))
@@ -2632,6 +2772,7 @@ fn now_ms_id() -> u128 {
 
 fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
     match step {
+        AutomationStep::Unlock { .. } => egui::Color32::from_rgb(245, 158, 11),
         AutomationStep::OpenUrl { .. } | AutomationStep::LaunchApp { .. } => {
             egui::Color32::from_rgb(56, 189, 248)
         }
@@ -2659,6 +2800,19 @@ fn render_step_editor(
     let mut changed = false;
     let mut want_detect_open_app = false;
     match step {
+        AutomationStep::Unlock { pin } => {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(pin)
+                        .password(true)
+                        .hint_text("Auto (uses each phone's saved Note/PIN)")
+                        .desired_width(245.0),
+                )
+                .on_hover_text(
+                    "Leave blank to automatically use each device's own saved Note/PIN from the Devices tab, or type a custom PIN here",
+                )
+                .changed();
+        }
         AutomationStep::OpenUrl { url, browser } => {
             changed |= ui
                 .add(

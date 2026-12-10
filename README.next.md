@@ -64,7 +64,7 @@ Also: Wi-Fi with a pairing code, screen recording, drag-and-drop APK install and
 
 ## How it compares
 
-All of these use [scrcpy](https://github.com/Genymobile/scrcpy) to show the phone. Rows come from each project's own README; sizes are the official Windows x64 release files as listed by GitHub (checked 2026-12-11). Details, sources and method: **[docs/COMPARISON.md](docs/COMPARISON.md)**.
+All of these use [scrcpy](https://github.com/Genymobile/scrcpy) to show the phone. Rows come from each project's own README; "Windows download" is the download size per GitHub Releases API, 2026-12-11 (not measured by us). Details, sources and method: **[docs/COMPARISON.md](docs/COMPARISON.md)**.
 
 | | **MirrorPilot** | scrcpy | QtScrcpy | Escrcpy |
 | :-- | :-: | :-: | :-: | :-: |

@@ -4,11 +4,11 @@ Checked on **2026-12-11**. Every row comes from a measurement described below or
 
 All four tools use [scrcpy](https://github.com/Genymobile/scrcpy) to show and control the phone. MirrorPilot runs scrcpy for you and adds a device manager, group control, automations and an AI-agent connection around it.
 
-## Download size (measured)
+## Download size (per GitHub Releases API, 2026-12-11)
 
-The size of the official Windows x64 download in each project's latest GitHub release. Read from the GitHub Releases API (`size` of the release asset) on 2026-12-11; nothing was downloaded.
+The size of the official Windows x64 download in each project's latest GitHub release, as reported by the GitHub Releases API (`size` of the release asset) on 2026-12-11. We didn't download or run these files, so these are the publishers' listed sizes, not our measurements.
 
-| Tool (version) | Windows x64 file | Size | Includes adb + scrcpy? |
+| Tool (version) | Windows x64 file | Download size per GitHub Releases API | Includes adb + scrcpy? |
 | :-- | :-- | --: | :-: |
 | **MirrorPilot** (as ADB Mirror v0.7.0) | `adb-mirror-v0.7.0-windows-x64.zip` | **2.9 MiB** | No: install with `winget install Genymobile.scrcpy Google.PlatformTools` (the app offers a button) |
 | scrcpy v5.0.1 | `scrcpy-win64-v5.0.1.zip` | 10.7 MiB | Yes |

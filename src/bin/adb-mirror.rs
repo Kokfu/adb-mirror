@@ -1,3 +1,4 @@
+use adb_mirror::automation::{load_automations, run_automation};
 use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
     broadcast_launch_app, broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized,
@@ -10,6 +11,8 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 #[derive(Parser)]
 #[command(
@@ -119,6 +122,21 @@ enum Commands {
     Broadcast {
         #[command(subcommand)]
         action: BroadcastAction,
+    },
+
+    /// List all saved no-code automations
+    Automations,
+
+    /// Run a saved no-code automation by name or ID across online/selected devices
+    Run {
+        /// Automation name (case-insensitive) or ID
+        name: String,
+        /// Override how many times to repeat the automation
+        #[arg(long)]
+        repeat: Option<u32>,
+        /// Specific device serial(s) (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
     },
 }
 
@@ -804,6 +822,85 @@ fn main() -> ExitCode {
                     }
                 }
                 Err(e) => print_err(cli.json, &e),
+            }
+        }
+
+        Commands::Automations => {
+            let list = load_automations();
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({ "ok": true, "automations": list }))
+                        .unwrap()
+                );
+            } else if list.is_empty() {
+                println!("No saved automations.");
+            } else {
+                for a in &list {
+                    println!(
+                        "- {} ({} steps, repeat {}x) [{}]",
+                        a.name,
+                        a.steps.len(),
+                        a.repeat,
+                        a.id
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+
+        Commands::Run {
+            name,
+            repeat,
+            serials,
+        } => {
+            let targets = match resolve_target_serials(&serials) {
+                Ok(t) => t,
+                Err(e) => return print_err(cli.json, &e),
+            };
+            let list = load_automations();
+            let q = name.trim().to_ascii_lowercase();
+            let Some(auto) = list
+                .iter()
+                .find(|a| a.id.to_ascii_lowercase() == q || a.name.to_ascii_lowercase() == q)
+                .or_else(|| {
+                    list.iter()
+                        .find(|a| a.name.to_ascii_lowercase().contains(&q))
+                })
+            else {
+                return print_err(
+                    cli.json,
+                    &format!("Automation '{name}' not found. Run 'adb-mirror automations' to list them."),
+                );
+            };
+
+            let cancel = Arc::new(AtomicBool::new(false));
+            let json_mode = cli.json;
+            let report = run_automation(auto, &targets, repeat, &cancel, |loop_i, step_i, summary, done| {
+                if !json_mode {
+                    if let Some(r) = done {
+                        let mark = if r.ok { "OK" } else { "WARN" };
+                        println!("  [L{loop_i} S{}] [{mark}] {} -> {}", step_i + 1, summary, r.detail);
+                    }
+                }
+            });
+
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({ "ok": report.completed, "report": report }))
+                        .unwrap()
+                );
+            } else {
+                println!(
+                    "Finished '{}' ({} steps executed).",
+                    report.automation_name, report.steps_executed
+                );
+            }
+            if report.completed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
             }
         }
     }

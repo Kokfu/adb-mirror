@@ -1,3 +1,4 @@
+pub mod automation;
 pub mod sync;
 
 use serde::{Deserialize, Serialize};

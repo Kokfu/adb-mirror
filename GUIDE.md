@@ -62,7 +62,26 @@ When mirroring 2, 3, or more phones concurrently, you can control all of them at
 
 ---
 
-## 4. Why Lockscreen Passwords Show a Black Screen (and How to Handle It)
+## 4. No-Code Automations & Live Macro Recorder (Zero Coding Required)
+
+Open the **`Automations`** tab at the top of **ADB Mirror** to create and run multi-device routines completely visually — no Command Prompt or programming needed:
+
+1. **Try a Starter Template**: Pick **`Browse Website & Scroll`**, **`Open Google & Screenshot`**, or **`Clean Return Home`** from the **Routine** dropdown and click **`Run`**.
+2. **Record Your Actions Live (`Record`)**:
+   - Click **`+ New`** (or pick any routine), then click **`Record`**.
+   - Click, swipe, scroll, right-click (Back), middle-click (Home), or type inside **any mirrored phone window**.
+   - Every action automatically appears as a clean visual block (with pauses and grouped text!).
+   - Click **`Stop Rec`**, choose **`Repeat` (`1x`–`20x`)**, and click **`Run`** to replay across all checked devices concurrently.
+3. **Add Visual Blocks Manually (`+ Add Step`)**:
+   - **`+ Website`** — Open any URL directly in Chrome (bypasses browser/Dual-Apps choosers).
+   - **`+ App/Game`** — Launch any installed app/game by package name (click **`Load Apps`** to pick from a dropdown loaded from your phone!).
+   - **`+ Tap Text`** / **`+ Wait Text`** — Size-independent! Finds and taps buttons/links by visible label on each phone's own layout.
+   - **`+ Scroll`**, **`+ Type`**, **`+ Button`**, **`+ Wait`**, **`+ Shot`** — Reorder with **`^`/`v`**, delete with **`x`**, and stop anytime with **`Stop`**.
+4. **Shared with CLI & AI Agents**: Every routine saves to `%LOCALAPPDATA%\adb-mirror\automations.json`, so you or an AI agent can also run it via `adb-mirror run "Routine Name" --json`.
+
+---
+
+## 5. Why Lockscreen Passwords Show a Black Screen (and How to Handle It)
 
 - **Why the screen turns black**: Android sets the OS-level **`FLAG_SECURE`** flag on lockscreen PIN/password screens (and banking/DRM apps). Android's compositor intentionally blocks `scrcpy` and `adb screencap` from capturing `FLAG_SECURE` windows so screen-capture software cannot read passwords. This is enforced by Android itself (and cannot be bypassed without root).
 - **Why typing your PIN may be blocked on some phones (especially Huawei EMUI / Xiaomi MIUI / Oppo)**:

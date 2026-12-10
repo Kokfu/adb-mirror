@@ -10,6 +10,7 @@
 
 #[cfg(windows)]
 mod imp {
+    use crate::automation::AutomationStep;
     use crate::{escape_adb_input_text, find_adb, map_normalized_coords, new_hidden_command};
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
@@ -115,11 +116,18 @@ mod imp {
         started_at: Instant,
     }
 
+    struct RecorderState {
+        steps: Vec<AutomationStep>,
+        last_action: Option<Instant>,
+    }
+
     struct GlobalSyncState {
         targets: Mutex<Vec<SyncTarget>>,
         sender: Mutex<Option<Sender<SyncEvent>>>,
         drag: Mutex<Option<DragState>>,
+        recorder: Mutex<RecorderState>,
         enabled: AtomicBool,
+        recording: AtomicBool,
         hook_thread_id: AtomicU32,
         synced_actions: AtomicU64,
     }
@@ -130,10 +138,100 @@ mod imp {
             targets: Mutex::new(Vec::new()),
             sender: Mutex::new(None),
             drag: Mutex::new(None),
+            recorder: Mutex::new(RecorderState {
+                steps: Vec::new(),
+                last_action: None,
+            }),
             enabled: AtomicBool::new(false),
+            recording: AtomicBool::new(false),
             hook_thread_id: AtomicU32::new(0),
             synced_actions: AtomicU64::new(0),
         })
+    }
+
+    fn hooks_should_run() -> bool {
+        let s = global_state();
+        s.enabled.load(Ordering::Relaxed) || s.recording.load(Ordering::Relaxed)
+    }
+
+    fn record_event(ev: &SyncEvent) {
+        let Ok(mut rec) = global_state().recorder.try_lock() else {
+            return;
+        };
+        let now = Instant::now();
+        let insert_wait = if let Some(prev) = rec.last_action {
+            let gap = now.duration_since(prev).as_millis() as u64;
+            if gap >= 350 {
+                Some(((gap / 100) * 100).clamp(400, 5000))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        rec.last_action = Some(now);
+
+        // Merge rapid consecutive characters into one clean TypeText block
+        if let SyncEvent::Text { text, .. } = ev {
+            if insert_wait.is_none() {
+                if let Some(AutomationStep::TypeText { text: existing }) = rec.steps.last_mut() {
+                    existing.push_str(text);
+                    return;
+                }
+            }
+        }
+
+        // Skip adding wait between rapid wheel ticks of the same direction
+        if let SyncEvent::Wheel { dir, .. } = ev {
+            let expected_dir = if *dir > 0 { "down" } else { "up" };
+            if insert_wait.is_none() {
+                if let Some(AutomationStep::Scroll { direction }) = rec.steps.last() {
+                    if direction == expected_dir {
+                        return;
+                    }
+                }
+            }
+        }
+
+        if let Some(ms) = insert_wait {
+            rec.steps.push(AutomationStep::Wait { ms });
+        }
+
+        let step = match ev {
+            SyncEvent::Tap { nx, ny, .. } => AutomationStep::TapPos {
+                nx: (*nx * 1000.0).round() / 1000.0,
+                ny: (*ny * 1000.0).round() / 1000.0,
+            },
+            SyncEvent::Swipe {
+                nx1,
+                ny1,
+                nx2,
+                ny2,
+                duration_ms,
+                ..
+            } => AutomationStep::SwipePos {
+                nx1: (*nx1 * 1000.0).round() / 1000.0,
+                ny1: (*ny1 * 1000.0).round() / 1000.0,
+                nx2: (*nx2 * 1000.0).round() / 1000.0,
+                ny2: (*ny2 * 1000.0).round() / 1000.0,
+                duration_ms: *duration_ms,
+            },
+            SyncEvent::Wheel { dir, .. } => AutomationStep::Scroll {
+                direction: if *dir > 0 {
+                    "down".to_string()
+                } else {
+                    "up".to_string()
+                },
+            },
+            SyncEvent::Key { keycode, .. } => AutomationStep::PressKey {
+                keycode: keycode
+                    .strip_prefix("KEYCODE_")
+                    .unwrap_or(keycode)
+                    .to_string(),
+            },
+            SyncEvent::Text { text, .. } => AutomationStep::TypeText { text: text.clone() },
+        };
+        rec.steps.push(step);
     }
 
     fn hwnd_to_target(hwnd: HWND) -> Option<SyncTarget> {
@@ -183,15 +281,20 @@ mod imp {
     }
 
     fn emit_event(ev: SyncEvent) {
-        if let Ok(guard) = global_state().sender.try_lock() {
-            if let Some(ref tx) = *guard {
-                let _ = tx.send(ev);
+        if global_state().recording.load(Ordering::Relaxed) {
+            record_event(&ev);
+        }
+        if global_state().enabled.load(Ordering::Relaxed) {
+            if let Ok(guard) = global_state().sender.try_lock() {
+                if let Some(ref tx) = *guard {
+                    let _ = tx.send(ev);
+                }
             }
         }
     }
 
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code >= 0 && global_state().enabled.load(Ordering::Relaxed) {
+        if code >= 0 && hooks_should_run() {
             let msg = wparam as u32;
             let ms = &*(lparam as *const MSLLHOOKSTRUCT);
             let pt = ms.pt;
@@ -312,10 +415,7 @@ mod imp {
     }
 
     unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code >= 0
-            && wparam as u32 == WM_KEYDOWN
-            && global_state().enabled.load(Ordering::Relaxed)
-        {
+        if code >= 0 && wparam as u32 == WM_KEYDOWN && hooks_should_run() {
             let fg = GetForegroundWindow();
             if let Some(target) = hwnd_to_target(fg) {
                 if !is_key_down(VK_CONTROL) && !is_key_down(VK_MENU) {
@@ -667,6 +767,49 @@ mod imp {
         }
     }
 
+    fn ensure_hook_thread_started() {
+        let state = global_state();
+        if state.hook_thread_id.load(Ordering::SeqCst) != 0 {
+            return;
+        }
+        thread::spawn(move || unsafe {
+            let tid = GetCurrentThreadId();
+            global_state().hook_thread_id.store(tid, Ordering::SeqCst);
+
+            let mouse_hook: HHOOK =
+                SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), std::ptr::null_mut(), 0);
+            let kb_hook: HHOOK =
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), std::ptr::null_mut(), 0);
+
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+
+            if !mouse_hook.is_null() {
+                UnhookWindowsHookEx(mouse_hook);
+            }
+            if !kb_hook.is_null() {
+                UnhookWindowsHookEx(kb_hook);
+            }
+            global_state().hook_thread_id.store(0, Ordering::SeqCst);
+        });
+    }
+
+    fn maybe_stop_hook_thread() {
+        let state = global_state();
+        if hooks_should_run() {
+            return;
+        }
+        if let Ok(mut drag) = state.drag.lock() {
+            *drag = None;
+        }
+        let tid = state.hook_thread_id.load(Ordering::SeqCst);
+        if tid != 0 {
+            unsafe {
+                PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            }
+        }
+    }
+
     pub struct SyncController;
 
     impl SyncController {
@@ -678,6 +821,10 @@ mod imp {
             global_state().enabled.load(Ordering::Relaxed)
         }
 
+        pub fn is_recording(&self) -> bool {
+            global_state().recording.load(Ordering::Relaxed)
+        }
+
         pub fn synced_action_count(&self) -> u64 {
             global_state().synced_actions.load(Ordering::Relaxed)
         }
@@ -685,6 +832,32 @@ mod imp {
         pub fn update_targets(&self, targets: Vec<SyncTarget>) {
             if let Ok(mut guard) = global_state().targets.lock() {
                 *guard = targets;
+            }
+        }
+
+        pub fn set_recording(&self, record: bool) {
+            let state = global_state();
+            if record == state.recording.load(Ordering::Relaxed) {
+                return;
+            }
+            if record {
+                if let Ok(mut rec) = state.recorder.lock() {
+                    rec.steps.clear();
+                    rec.last_action = None;
+                }
+                state.recording.store(true, Ordering::SeqCst);
+                ensure_hook_thread_started();
+            } else {
+                state.recording.store(false, Ordering::SeqCst);
+                maybe_stop_hook_thread();
+            }
+        }
+
+        pub fn drain_recorded_steps(&self) -> Vec<AutomationStep> {
+            if let Ok(mut rec) = global_state().recorder.try_lock() {
+                std::mem::take(&mut rec.steps)
+            } else {
+                Vec::new()
             }
         }
 
@@ -700,47 +873,14 @@ mod imp {
                     *guard = Some(tx);
                 }
                 state.enabled.store(true, Ordering::SeqCst);
-
                 thread::spawn(move || run_broadcaster(rx));
-
-                thread::spawn(move || unsafe {
-                    let tid = GetCurrentThreadId();
-                    global_state().hook_thread_id.store(tid, Ordering::SeqCst);
-
-                    let mouse_hook: HHOOK =
-                        SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), std::ptr::null_mut(), 0);
-                    let kb_hook: HHOOK = SetWindowsHookExW(
-                        WH_KEYBOARD_LL,
-                        Some(keyboard_proc),
-                        std::ptr::null_mut(),
-                        0,
-                    );
-
-                    let mut msg: MSG = std::mem::zeroed();
-                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
-
-                    if !mouse_hook.is_null() {
-                        UnhookWindowsHookEx(mouse_hook);
-                    }
-                    if !kb_hook.is_null() {
-                        UnhookWindowsHookEx(kb_hook);
-                    }
-                    global_state().hook_thread_id.store(0, Ordering::SeqCst);
-                });
+                ensure_hook_thread_started();
             } else {
                 state.enabled.store(false, Ordering::SeqCst);
                 if let Ok(mut guard) = state.sender.lock() {
                     *guard = None;
                 }
-                if let Ok(mut drag) = state.drag.lock() {
-                    *drag = None;
-                }
-                let tid = state.hook_thread_id.load(Ordering::SeqCst);
-                if tid != 0 {
-                    unsafe {
-                        PostThreadMessageW(tid, WM_QUIT, 0, 0);
-                    }
-                }
+                maybe_stop_hook_thread();
             }
         }
     }
@@ -753,6 +893,7 @@ mod imp {
 
     impl Drop for SyncController {
         fn drop(&mut self) {
+            self.set_recording(false);
             self.set_enabled(false);
         }
     }
@@ -778,10 +919,17 @@ mod imp {
         pub fn is_enabled(&self) -> bool {
             false
         }
+        pub fn is_recording(&self) -> bool {
+            false
+        }
         pub fn synced_action_count(&self) -> u64 {
             0
         }
         pub fn update_targets(&self, _targets: Vec<SyncTarget>) {}
+        pub fn set_recording(&self, _record: bool) {}
+        pub fn drain_recorded_steps(&self) -> Vec<crate::automation::AutomationStep> {
+            Vec::new()
+        }
         pub fn set_enabled(&self, _enable: bool) {}
     }
 }

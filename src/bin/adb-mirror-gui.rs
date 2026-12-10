@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use adb_mirror::automation::{
+    list_device_packages, load_automations, run_automation, save_automations, Automation,
+    AutomationStep, StepExecutionReport,
+};
 use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
@@ -10,9 +14,17 @@ use adb_mirror::{
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum ActiveTab {
+    Devices,
+    Automations,
+}
 
 enum WorkerCmd {
     Refresh,
@@ -52,6 +64,7 @@ enum WorkerCmd {
         serials: Vec<String>,
         query: String,
     },
+    LoadPackages(String),
 }
 
 enum WorkerEvent {
@@ -63,6 +76,18 @@ enum WorkerEvent {
         ok: bool,
         message: String,
     },
+    PackagesLoaded(Vec<String>),
+    AutomationProgress {
+        loop_index: u32,
+        step_index: usize,
+        summary: String,
+        completed_report: Option<StepExecutionReport>,
+    },
+    AutomationFinished {
+        name: String,
+        cancelled: bool,
+        steps_executed: usize,
+    },
 }
 
 struct Toast {
@@ -73,7 +98,9 @@ struct Toast {
 
 struct MirrorApp {
     cmd_tx: Sender<WorkerCmd>,
+    evt_tx: Sender<WorkerEvent>,
     evt_rx: Receiver<WorkerEvent>,
+    active_tab: ActiveTab,
     sync_ctrl: SyncController,
     sync_excluded: HashSet<String>,
     wanted_mirrors: HashSet<String>,
@@ -94,6 +121,14 @@ struct MirrorApp {
     revealed_notes: HashSet<String>,
     show_settings: bool,
     show_shortcuts: bool,
+    // No-code Automations state
+    automations: Vec<Automation>,
+    selected_auto_idx: usize,
+    installed_packages: Vec<String>,
+    auto_running: bool,
+    auto_cancel: Arc<AtomicBool>,
+    auto_active_step: Option<(u32, usize, String)>,
+    auto_run_logs: Vec<StepExecutionReport>,
     last_poll: Instant,
     auto_mirrored_once: bool,
     adb_ready: bool,
@@ -106,9 +141,11 @@ impl MirrorApp {
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
         let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
+        let evt_tx_worker = evt_tx.clone();
         let ctx = cc.egui_ctx.clone();
 
         thread::spawn(move || {
+            let evt_tx = evt_tx_worker;
             let emit_refresh = |tx: &Sender<WorkerEvent>| {
                 let devices = list_devices();
                 let saved_wifi_hosts = load_config().saved_wifi_hosts;
@@ -372,17 +409,36 @@ impl MirrorApp {
                         };
                         let _ = evt_tx.send(ev);
                     }
+                    WorkerCmd::LoadPackages(serial) => match list_device_packages(&serial) {
+                        Ok(pkgs) => {
+                            let count = pkgs.len();
+                            let _ = evt_tx.send(WorkerEvent::PackagesLoaded(pkgs));
+                            let _ = evt_tx.send(WorkerEvent::Toast {
+                                ok: true,
+                                message: format!("Loaded {count} installed app packages"),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = evt_tx.send(WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            });
+                        }
+                    },
                 }
                 ctx.request_repaint();
             }
         });
 
         let options = load_config();
+        let automations = load_automations();
         let _ = cmd_tx.send(WorkerCmd::Refresh);
 
         Self {
             cmd_tx,
+            evt_tx,
             evt_rx,
+            active_tab: ActiveTab::Devices,
             sync_ctrl: SyncController::new(),
             sync_excluded: HashSet::new(),
             wanted_mirrors: HashSet::new(),
@@ -403,6 +459,13 @@ impl MirrorApp {
             revealed_notes: HashSet::new(),
             show_settings: false,
             show_shortcuts: false,
+            automations,
+            selected_auto_idx: 0,
+            installed_packages: Vec::new(),
+            auto_running: false,
+            auto_cancel: Arc::new(AtomicBool::new(false)),
+            auto_active_step: None,
+            auto_run_logs: Vec::new(),
             last_poll: Instant::now(),
             auto_mirrored_once: false,
             adb_ready: find_adb().is_some(),
@@ -574,14 +637,103 @@ impl MirrorApp {
                 WorkerEvent::Toast { ok, message } => {
                     self.set_toast(ok, message);
                 }
+                WorkerEvent::PackagesLoaded(pkgs) => {
+                    self.installed_packages = pkgs;
+                }
+                WorkerEvent::AutomationProgress {
+                    loop_index,
+                    step_index,
+                    summary,
+                    completed_report,
+                } => {
+                    self.auto_active_step = Some((loop_index, step_index, summary));
+                    if let Some(rep) = completed_report {
+                        self.auto_run_logs.push(rep);
+                    }
+                }
+                WorkerEvent::AutomationFinished {
+                    name,
+                    cancelled,
+                    steps_executed,
+                } => {
+                    self.auto_running = false;
+                    self.auto_active_step = None;
+                    let msg = if cancelled {
+                        format!("Stopped '{name}' after {steps_executed} step(s)")
+                    } else {
+                        format!("Completed '{name}' ({steps_executed} step(s))")
+                    };
+                    self.set_toast(!cancelled, msg);
+                }
             }
         }
+    }
+
+    fn persist_automations(&self) {
+        let _ = save_automations(&self.automations);
+    }
+
+    fn start_selected_automation(&mut self, ctx: &egui::Context) {
+        if self.auto_running {
+            return;
+        }
+        let serials = self.synced_online_serials();
+        if serials.is_empty() {
+            self.set_toast(false, "No checked online devices to run automation on.");
+            return;
+        }
+        let Some(auto) = self.automations.get(self.selected_auto_idx).cloned() else {
+            return;
+        };
+        if auto.steps.is_empty() {
+            self.set_toast(false, "Add at least one step (or Record actions) first.");
+            return;
+        }
+
+        self.auto_running = true;
+        self.auto_run_logs.clear();
+        self.auto_active_step = None;
+        self.auto_cancel = Arc::new(AtomicBool::new(false));
+
+        let cancel = self.auto_cancel.clone();
+        let evt_tx = self.evt_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        thread::spawn(move || {
+            let report = run_automation(&auto, &serials, None, &cancel, |loop_i, step_i, summary, done| {
+                let _ = evt_tx.send(WorkerEvent::AutomationProgress {
+                    loop_index: loop_i,
+                    step_index: step_i,
+                    summary: summary.to_string(),
+                    completed_report: done.cloned(),
+                });
+                ctx_clone.request_repaint();
+            });
+            let _ = evt_tx.send(WorkerEvent::AutomationFinished {
+                name: report.automation_name,
+                cancelled: report.cancelled,
+                steps_executed: report.steps_executed,
+            });
+            ctx_clone.request_repaint();
+        });
     }
 }
 
 impl eframe::App for MirrorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events();
+
+        // Live Macro Recorder: append newly recorded actions from mirrored phone windows in real time
+        if self.sync_ctrl.is_recording() {
+            let new_steps = self.sync_ctrl.drain_recorded_steps();
+            if !new_steps.is_empty() {
+                if let Some(auto) = self.automations.get_mut(self.selected_auto_idx) {
+                    auto.steps.extend(new_steps);
+                }
+                self.persist_automations();
+            }
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
 
         if self.last_poll.elapsed() >= Duration::from_secs(2) {
             self.last_poll = Instant::now();
@@ -614,17 +766,66 @@ impl eframe::App for MirrorApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new("ADB Mirror")
-                                .size(19.0)
-                                .strong()
-                                .color(egui::Color32::from_rgb(241, 245, 249)),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("ADB Mirror")
+                                    .size(18.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(241, 245, 249)),
+                            );
+                            ui.add_space(6.0);
+                            let dev_tab_fill = if self.active_tab == ActiveTab::Devices {
+                                egui::Color32::from_rgb(37, 99, 235)
+                            } else {
+                                egui::Color32::from_rgb(35, 42, 56)
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(format!("Devices ({online_count})"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(dev_tab_fill)
+                                    .corner_radius(6.0),
+                                )
+                                .clicked()
+                            {
+                                self.active_tab = ActiveTab::Devices;
+                            }
+
+                            let auto_tab_fill = if self.active_tab == ActiveTab::Automations {
+                                egui::Color32::from_rgb(124, 58, 237)
+                            } else {
+                                egui::Color32::from_rgb(35, 42, 56)
+                            };
+                            let auto_label = if self.auto_running {
+                                "Automations ●".to_string()
+                            } else {
+                                format!("Automations ({})", self.automations.len())
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(auto_label)
+                                            .size(11.5)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(auto_tab_fill)
+                                    .corner_radius(6.0),
+                                )
+                                .clicked()
+                            {
+                                self.active_tab = ActiveTab::Automations;
+                            }
+                        });
                         ui.label(
                             egui::RichText::new(format!(
                                 "{online_count} online  ·  {mirroring_count} mirroring"
                             ))
-                            .size(12.0)
+                            .size(11.5)
                             .color(egui::Color32::from_rgb(148, 163, 184)),
                         );
                     });
@@ -900,6 +1101,10 @@ impl eframe::App for MirrorApp {
                     .inner_margin(egui::Margin::symmetric(16, 10)),
             )
             .show(ctx, |ui| {
+                if self.active_tab == ActiveTab::Automations {
+                    self.render_automations_tab(ui, ctx);
+                    return;
+                }
                 // Missing tool warnings
                 if !self.adb_ready || !self.scrcpy_ready {
                     egui::Frame::NONE
@@ -1804,6 +2009,793 @@ impl eframe::App for MirrorApp {
     }
 }
 
+impl MirrorApp {
+    fn render_automations_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let targets = self.synced_online_serials();
+        let is_recording = self.sync_ctrl.is_recording();
+
+        if self.automations.is_empty() {
+            self.automations.push(Automation {
+                id: format!("auto-{}", now_ms_id()),
+                name: "My Automation".to_string(),
+                description: String::new(),
+                repeat: 1,
+                steps: Vec::new(),
+            });
+            self.selected_auto_idx = 0;
+            self.persist_automations();
+        }
+        if self.selected_auto_idx >= self.automations.len() {
+            self.selected_auto_idx = self.automations.len() - 1;
+        }
+
+        // Row 1: Automation selector + New / Duplicate / Delete
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Routine:")
+                    .size(12.0)
+                    .color(egui::Color32::from_rgb(148, 163, 184)),
+            );
+            let current_name = self.automations[self.selected_auto_idx].name.clone();
+            egui::ComboBox::from_id_salt("automation_picker")
+                .selected_text(current_name)
+                .width(235.0)
+                .show_ui(ui, |ui| {
+                    for idx in 0..self.automations.len() {
+                        let lbl = format!(
+                            "{} ({} steps)",
+                            self.automations[idx].name,
+                            self.automations[idx].steps.len()
+                        );
+                        ui.selectable_value(&mut self.selected_auto_idx, idx, lbl);
+                    }
+                });
+
+            if ui
+                .add_enabled(!self.auto_running, egui::Button::new("+ New").corner_radius(5.0))
+                .clicked()
+            {
+                let n = self.automations.len() + 1;
+                self.automations.push(Automation {
+                    id: format!("auto-{}", now_ms_id()),
+                    name: format!("Custom Routine {n}"),
+                    description: String::new(),
+                    repeat: 1,
+                    steps: Vec::new(),
+                });
+                self.selected_auto_idx = self.automations.len() - 1;
+                self.persist_automations();
+            }
+
+            if ui
+                .add_enabled(
+                    !self.auto_running,
+                    egui::Button::new("Duplicate").corner_radius(5.0),
+                )
+                .clicked()
+            {
+                let mut cloned = self.automations[self.selected_auto_idx].clone();
+                cloned.id = format!("auto-{}", now_ms_id());
+                cloned.name = format!("{} (Copy)", cloned.name);
+                self.automations.push(cloned);
+                self.selected_auto_idx = self.automations.len() - 1;
+                self.persist_automations();
+            }
+
+            if self.automations.len() > 1
+                && ui
+                    .add_enabled(
+                        !self.auto_running,
+                        egui::Button::new(
+                            egui::RichText::new("Delete")
+                                .color(egui::Color32::from_rgb(252, 165, 165)),
+                        )
+                        .corner_radius(5.0),
+                    )
+                    .clicked()
+            {
+                self.automations.remove(self.selected_auto_idx);
+                if self.selected_auto_idx >= self.automations.len() {
+                    self.selected_auto_idx = self.automations.len() - 1;
+                }
+                self.persist_automations();
+            }
+        });
+
+        ui.add_space(8.0);
+
+        // Row 2: Selected Routine Header (Name, Repeat, Record, Run/Stop)
+        let mut modified = false;
+        let mut want_start_run = false;
+        let mut want_stop_run = false;
+        let mut want_toggle_record = false;
+
+        egui::Frame::NONE
+            .fill(egui::Color32::from_rgb(24, 28, 38))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                if is_recording {
+                    egui::Color32::from_rgb(239, 68, 68)
+                } else if self.auto_running {
+                    egui::Color32::from_rgb(16, 185, 129)
+                } else {
+                    egui::Color32::from_rgb(48, 58, 78)
+                },
+            ))
+            .corner_radius(9.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let auto = &mut self.automations[self.selected_auto_idx];
+
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Name:").size(11.5));
+                    if ui
+                        .add_enabled(
+                            !self.auto_running,
+                            egui::TextEdit::singleline(&mut auto.name).desired_width(175.0),
+                        )
+                        .changed()
+                    {
+                        modified = true;
+                    }
+
+                    ui.label(egui::RichText::new("Repeat:").size(11.5));
+                    egui::ComboBox::from_id_salt("repeat_combo")
+                        .selected_text(format!("{}x", auto.repeat.max(1)))
+                        .width(56.0)
+                        .show_ui(ui, |ui| {
+                            for n in [1u32, 2, 3, 5, 10, 20] {
+                                if ui
+                                    .selectable_value(&mut auto.repeat, n, format!("{n}x"))
+                                    .changed()
+                                {
+                                    modified = true;
+                                }
+                            }
+                        });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.auto_running {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Stop")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(egui::Color32::from_rgb(190, 48, 60))
+                                    .corner_radius(6.0),
+                                )
+                                .clicked()
+                            {
+                                want_stop_run = true;
+                            }
+                        } else if ui
+                            .add_enabled(
+                                !targets.is_empty() && !is_recording,
+                                egui::Button::new(
+                                    egui::RichText::new(format!("Run ({} dev)", targets.len()))
+                                        .size(12.0)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(if targets.is_empty() {
+                                    egui::Color32::from_rgb(51, 65, 85)
+                                } else {
+                                    egui::Color32::from_rgb(16, 152, 108)
+                                })
+                                .corner_radius(6.0),
+                            )
+                            .on_hover_text(
+                                "Run all steps concurrently across checked online devices from the Devices tab",
+                            )
+                            .clicked()
+                        {
+                            want_start_run = true;
+                        }
+
+                        let rec_lbl = if is_recording {
+                            "Stop Rec"
+                        } else {
+                            "Record"
+                        };
+                        let rec_fill = if is_recording {
+                            egui::Color32::from_rgb(220, 38, 38)
+                        } else {
+                            egui::Color32::from_rgb(71, 85, 105)
+                        };
+                        if ui
+                            .add_enabled(
+                                !self.auto_running,
+                                egui::Button::new(
+                                    egui::RichText::new(rec_lbl)
+                                        .size(11.5)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(rec_fill)
+                                .corner_radius(6.0),
+                            )
+                            .on_hover_text(
+                                "Click Record, then tap/swipe/scroll/type on any mirrored phone window to capture steps automatically",
+                            )
+                            .clicked()
+                        {
+                            want_toggle_record = true;
+                        }
+                    });
+                });
+
+                if is_recording {
+                    ui.add_space(5.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "RECORDING LIVE — Interact with any mirrored phone window (tap, swipe, scroll, right-click Back, middle-click Home, type). Steps appear below automatically!",
+                        )
+                        .size(11.0)
+                        .color(egui::Color32::from_rgb(252, 165, 165)),
+                    );
+                } else if let Some((loop_i, step_i, ref summary)) = self.auto_active_step {
+                    ui.add_space(5.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Running Loop {loop_i}/{} · Step {} — {summary}",
+                            auto.repeat.max(1),
+                            step_i + 1
+                        ))
+                        .size(11.5)
+                        .color(egui::Color32::from_rgb(134, 239, 172)),
+                    );
+                }
+            });
+
+        if want_stop_run {
+            self.auto_cancel.store(true, Ordering::Relaxed);
+        }
+        if want_start_run {
+            self.start_selected_automation(ctx);
+        }
+        if want_toggle_record {
+            let next = !is_recording;
+            self.push_sync_targets();
+            self.sync_ctrl.set_recording(next);
+            if next {
+                self.set_toast(
+                    true,
+                    "Recording started — use any mirrored phone window to capture steps",
+                );
+            } else {
+                let remaining = self.sync_ctrl.drain_recorded_steps();
+                if !remaining.is_empty() {
+                    self.automations[self.selected_auto_idx]
+                        .steps
+                        .extend(remaining);
+                    modified = true;
+                }
+                self.set_toast(true, "Recording stopped and saved.");
+            }
+        }
+
+        ui.add_space(8.0);
+
+        // Row 3: "+ Add Step" plain-English visual chip palette
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Add Step:")
+                    .size(11.5)
+                    .strong()
+                    .color(egui::Color32::from_rgb(148, 163, 184)),
+            );
+            let mut add_step: Option<AutomationStep> = None;
+            let enabled = !self.auto_running;
+
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ Website").corner_radius(5.0))
+                .clicked()
+            {
+                add_step = Some(AutomationStep::OpenUrl {
+                    url: "https://www.google.com".to_string(),
+                    browser: "chrome".to_string(),
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ App/Game").corner_radius(5.0))
+                .clicked()
+            {
+                add_step = Some(AutomationStep::LaunchApp {
+                    package: "com.android.chrome".to_string(),
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ Tap Text").corner_radius(5.0))
+                .clicked()
+            {
+                add_step = Some(AutomationStep::TapText {
+                    query: "Continue".to_string(),
+                    exact: false,
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ Wait Text").corner_radius(5.0))
+                .clicked()
+            {
+                add_step = Some(AutomationStep::WaitText {
+                    query: "Loaded".to_string(),
+                    timeout_secs: 12,
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ Scroll").corner_radius(5.0))
+                .clicked()
+            {
+                add_step = Some(AutomationStep::Scroll {
+                    direction: "up".to_string(),
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ Type").corner_radius(5.0))
+                .clicked()
+            {
+                add_step = Some(AutomationStep::TypeText {
+                    text: "hello".to_string(),
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ Button").corner_radius(5.0))
+                .clicked()
+            {
+                add_step = Some(AutomationStep::PressKey {
+                    keycode: "HOME".to_string(),
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ Wait").corner_radius(5.0))
+                .clicked()
+            {
+                add_step = Some(AutomationStep::Wait { ms: 1000 });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("+ Shot").corner_radius(5.0))
+                .clicked()
+            {
+                add_step = Some(AutomationStep::Screenshot);
+            }
+
+            if let Some(first_online) = targets.first().cloned() {
+                if ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(
+                            egui::RichText::new("Load Apps")
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(147, 197, 253)),
+                        )
+                        .corner_radius(5.0),
+                    )
+                    .on_hover_text("Load installed app/game package names from your connected phone")
+                    .clicked()
+                {
+                    self.send(WorkerCmd::LoadPackages(first_online));
+                }
+            }
+
+            if let Some(step) = add_step {
+                self.automations[self.selected_auto_idx].steps.push(step);
+                modified = true;
+            }
+        });
+
+        ui.add_space(8.0);
+
+        // Row 4: Visual Step Cards List
+        let active_step_idx = self.auto_active_step.as_ref().map(|(_, idx, _)| *idx);
+        let mut move_up: Option<usize> = None;
+        let mut move_down: Option<usize> = None;
+        let mut remove_idx: Option<usize> = None;
+        let pkgs = self.installed_packages.clone();
+
+        let step_count = self.automations[self.selected_auto_idx].steps.len();
+
+        egui::ScrollArea::vertical()
+            .id_salt("automation_steps_scroll")
+            .show(ui, |ui| {
+                if step_count == 0 {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(36.0);
+                        ui.label(
+                            egui::RichText::new("No steps yet")
+                                .size(15.0)
+                                .strong()
+                                .color(egui::Color32::from_rgb(203, 213, 225)),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Click any '+ Add Step' button above, or click 'Record' and use a mirrored phone window.",
+                            )
+                            .size(12.0)
+                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                        );
+                    });
+                } else {
+                    let steps = &mut self.automations[self.selected_auto_idx].steps;
+                    for (idx, step) in steps.iter_mut().enumerate() {
+                        let is_active = active_step_idx == Some(idx);
+                        let border = if is_active {
+                            egui::Color32::from_rgb(34, 197, 94)
+                        } else {
+                            egui::Color32::from_rgb(44, 52, 68)
+                        };
+                        let bg = if is_active {
+                            egui::Color32::from_rgb(18, 42, 36)
+                        } else {
+                            egui::Color32::from_rgb(24, 28, 38)
+                        };
+
+                        egui::Frame::NONE
+                            .fill(bg)
+                            .stroke(egui::Stroke::new(1.0_f32, border))
+                            .corner_radius(8.0)
+                            .inner_margin(egui::Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("{}.", idx + 1))
+                                            .strong()
+                                            .size(12.0)
+                                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                                    );
+                                    badge(
+                                        ui,
+                                        step.kind_label(),
+                                        step_badge_color(step),
+                                    );
+
+                                    ui.add_enabled_ui(!self.auto_running, |ui| {
+                                        modified |= render_step_editor(ui, idx, step, &pkgs);
+                                    });
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add_enabled(
+                                                    !self.auto_running,
+                                                    egui::Button::new("x").small(),
+                                                )
+                                                .clicked()
+                                            {
+                                                remove_idx = Some(idx);
+                                            }
+                                            if idx + 1 < step_count
+                                                && ui
+                                                    .add_enabled(
+                                                        !self.auto_running,
+                                                        egui::Button::new("v").small(),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                move_down = Some(idx);
+                                            }
+                                            if idx > 0
+                                                && ui
+                                                    .add_enabled(
+                                                        !self.auto_running,
+                                                        egui::Button::new("^").small(),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                move_up = Some(idx);
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(5.0);
+                    }
+                }
+
+                // Recent Run Log
+                if !self.auto_run_logs.is_empty() {
+                    ui.add_space(8.0);
+                    egui::Frame::NONE
+                        .fill(egui::Color32::from_rgb(18, 22, 30))
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            egui::Color32::from_rgb(38, 46, 62),
+                        ))
+                        .corner_radius(7.0)
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new("Last Run Log")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                            );
+                            for entry in self.auto_run_logs.iter().rev().take(8).rev() {
+                                let color = if entry.ok {
+                                    egui::Color32::from_rgb(134, 239, 172)
+                                } else {
+                                    egui::Color32::from_rgb(252, 165, 165)
+                                };
+                                let tag = if entry.ok { "OK" } else { "WARN" };
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "[L{} S{}] [{tag}] {} — {}",
+                                        entry.loop_index,
+                                        entry.step_index + 1,
+                                        entry.step_summary,
+                                        entry.detail
+                                    ))
+                                    .size(10.5)
+                                    .color(color),
+                                );
+                            }
+                        });
+                }
+            });
+
+        let steps = &mut self.automations[self.selected_auto_idx].steps;
+        if let Some(i) = move_up {
+            steps.swap(i, i - 1);
+            modified = true;
+        }
+        if let Some(i) = move_down {
+            steps.swap(i, i + 1);
+            modified = true;
+        }
+        if let Some(i) = remove_idx {
+            steps.remove(i);
+            modified = true;
+        }
+        if modified {
+            self.persist_automations();
+        }
+    }
+}
+
+fn now_ms_id() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
+    match step {
+        AutomationStep::OpenUrl { .. } | AutomationStep::LaunchApp { .. } => {
+            egui::Color32::from_rgb(56, 189, 248)
+        }
+        AutomationStep::TapText { .. }
+        | AutomationStep::TapPos { .. }
+        | AutomationStep::TypeText { .. } => egui::Color32::from_rgb(34, 197, 94),
+        AutomationStep::Scroll { .. } | AutomationStep::SwipePos { .. } => {
+            egui::Color32::from_rgb(167, 139, 250)
+        }
+        AutomationStep::Wait { .. } | AutomationStep::WaitText { .. } => {
+            egui::Color32::from_rgb(251, 191, 36)
+        }
+        AutomationStep::PressKey { .. } | AutomationStep::Screenshot => {
+            egui::Color32::from_rgb(148, 163, 184)
+        }
+    }
+}
+
+fn render_step_editor(
+    ui: &mut egui::Ui,
+    idx: usize,
+    step: &mut AutomationStep,
+    installed_packages: &[String],
+) -> bool {
+    let mut changed = false;
+    match step {
+        AutomationStep::OpenUrl { url, browser } => {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(url)
+                        .hint_text("https://...")
+                        .desired_width(210.0),
+                )
+                .changed();
+            let b_lbl = if browser == "chrome" {
+                "Chrome"
+            } else {
+                "Default"
+            };
+            egui::ComboBox::from_id_salt(("browser_cb", idx))
+                .selected_text(b_lbl)
+                .width(74.0)
+                .show_ui(ui, |ui| {
+                    changed |= ui
+                        .selectable_value(browser, "chrome".to_string(), "Chrome")
+                        .changed();
+                    changed |= ui
+                        .selectable_value(browser, String::new(), "Default")
+                        .changed();
+                });
+        }
+        AutomationStep::LaunchApp { package } => {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(package)
+                        .hint_text("com.example.app")
+                        .desired_width(185.0),
+                )
+                .changed();
+            if !installed_packages.is_empty() {
+                egui::ComboBox::from_id_salt(("pkg_cb", idx))
+                    .selected_text("Pick...")
+                    .width(72.0)
+                    .show_ui(ui, |ui| {
+                        for p in installed_packages {
+                            if ui.selectable_label(package == p, p).clicked() {
+                                *package = p.clone();
+                                changed = true;
+                            }
+                        }
+                    });
+            }
+        }
+        AutomationStep::TapText { query, exact } => {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(query)
+                        .hint_text("Visible button text")
+                        .desired_width(180.0),
+                )
+                .changed();
+            changed |= ui.checkbox(exact, "Exact").changed();
+        }
+        AutomationStep::WaitText {
+            query,
+            timeout_secs,
+        } => {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(query)
+                        .hint_text("Text to wait for")
+                        .desired_width(165.0),
+                )
+                .changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(timeout_secs)
+                        .range(1..=120)
+                        .suffix("s"),
+                )
+                .changed();
+        }
+        AutomationStep::Scroll { direction } => {
+            let lbl = match direction.as_str() {
+                "up" => "Scroll Down (feed)",
+                "down" => "Scroll Up (feed)",
+                "left" => "Next Page (->)",
+                "right" => "Prev Page (<-)",
+                other => other,
+            };
+            egui::ComboBox::from_id_salt(("scroll_cb", idx))
+                .selected_text(lbl)
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for (val, text) in [
+                        ("up", "Scroll Down (feed)"),
+                        ("down", "Scroll Up (feed)"),
+                        ("left", "Next Page (->)"),
+                        ("right", "Prev Page (<-)"),
+                    ] {
+                        changed |= ui
+                            .selectable_value(direction, val.to_string(), text)
+                            .changed();
+                    }
+                });
+        }
+        AutomationStep::TapPos { nx, ny } => {
+            let mut x_pct = *nx * 100.0;
+            let mut y_pct = *ny * 100.0;
+            ui.label(egui::RichText::new("X:").size(11.0));
+            if ui
+                .add(egui::DragValue::new(&mut x_pct).range(0.0..=100.0).suffix("%").speed(0.5))
+                .changed()
+            {
+                *nx = (x_pct / 100.0).clamp(0.0, 1.0);
+                changed = true;
+            }
+            ui.label(egui::RichText::new("Y:").size(11.0));
+            if ui
+                .add(egui::DragValue::new(&mut y_pct).range(0.0..=100.0).suffix("%").speed(0.5))
+                .changed()
+            {
+                *ny = (y_pct / 100.0).clamp(0.0, 1.0);
+                changed = true;
+            }
+        }
+        AutomationStep::SwipePos {
+            nx1,
+            ny1,
+            nx2,
+            ny2,
+            duration_ms,
+        } => {
+            ui.label(
+                egui::RichText::new(format!(
+                    "({:.0}%,{:.0}%) -> ({:.0}%,{:.0}%)",
+                    *nx1 * 100.0,
+                    *ny1 * 100.0,
+                    *nx2 * 100.0,
+                    *ny2 * 100.0
+                ))
+                .monospace()
+                .size(11.0),
+            );
+            changed |= ui
+                .add(
+                    egui::DragValue::new(duration_ms)
+                        .range(100..=1500)
+                        .suffix("ms"),
+                )
+                .changed();
+        }
+        AutomationStep::TypeText { text } => {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(text)
+                        .hint_text("Text to type")
+                        .desired_width(210.0),
+                )
+                .changed();
+        }
+        AutomationStep::PressKey { keycode } => {
+            egui::ComboBox::from_id_salt(("key_cb", idx))
+                .selected_text(keycode.as_str())
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for k in [
+                        "HOME",
+                        "BACK",
+                        "APP_SWITCH",
+                        "WAKEUP",
+                        "ENTER",
+                        "VOLUME_UP",
+                        "VOLUME_DOWN",
+                        "SLEEP",
+                    ] {
+                        changed |= ui
+                            .selectable_value(keycode, k.to_string(), k)
+                            .changed();
+                    }
+                });
+        }
+        AutomationStep::Wait { ms } => {
+            let mut secs = *ms as f64 / 1000.0;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut secs)
+                        .range(0.1..=60.0)
+                        .speed(0.1)
+                        .suffix(" s"),
+                )
+                .changed()
+            {
+                *ms = (secs * 1000.0).round() as u64;
+                changed = true;
+            }
+        }
+        AutomationStep::Screenshot => {
+            ui.label(
+                egui::RichText::new("Saves PNG of each checked phone to Pictures\\ADB Mirror")
+                    .size(11.0)
+                    .color(egui::Color32::from_rgb(148, 163, 184)),
+            );
+        }
+    }
+    changed
+}
+
 fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     let bg = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28);
     egui::Frame::NONE
@@ -1865,8 +2857,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ADB Mirror")
-            .with_inner_size([620.0, 560.0])
-            .with_min_inner_size([520.0, 400.0])
+            .with_inner_size([690.0, 600.0])
+            .with_min_inner_size([560.0, 420.0])
             .with_icon(make_app_icon()),
         ..Default::default()
     };

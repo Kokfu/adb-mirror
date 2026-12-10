@@ -184,31 +184,35 @@ mod imp {
                         let dist = (dx * dx + dy * dy).sqrt();
                         let dur_ms = drag.started_at.elapsed().as_millis() as u32;
 
-                        if dist < 0.015 && dur_ms < 320 {
-                            emit_event(SyncEvent::Tap {
-                                source_serial: drag.source_serial,
-                                nx: drag.start_nx,
-                                ny: drag.start_ny,
-                                landscape,
-                            });
-                        } else if dist < 0.015 {
+                        if dist < 0.012 && dur_ms >= 600 {
+                            // Genuine long-press (held still >= 600ms)
                             emit_event(SyncEvent::Swipe {
                                 source_serial: drag.source_serial,
                                 nx1: drag.start_nx,
                                 ny1: drag.start_ny,
                                 nx2: drag.start_nx,
                                 ny2: drag.start_ny,
-                                duration_ms: dur_ms.clamp(350, 2000),
+                                duration_ms: dur_ms.clamp(600, 2000),
+                                landscape,
+                            });
+                        } else if dist < 0.025 {
+                            // Clean tap (avoid short/slow micro-drags becoming long-presses on 720p)
+                            emit_event(SyncEvent::Tap {
+                                source_serial: drag.source_serial,
+                                nx: drag.start_nx,
+                                ny: drag.start_ny,
                                 landscape,
                             });
                         } else {
+                            // Snappy fling/scroll swipe: capping to 110..260ms prevents Android
+                            // launchers from misinterpreting slow drags as icon long-press/uninstall.
                             emit_event(SyncEvent::Swipe {
                                 source_serial: drag.source_serial,
                                 nx1: drag.start_nx,
                                 ny1: drag.start_ny,
                                 nx2: end_nx,
                                 ny2: end_ny,
-                                duration_ms: dur_ms.clamp(90, 1500),
+                                duration_ms: dur_ms.clamp(110, 260),
                                 landscape,
                             });
                         }
@@ -239,20 +243,21 @@ mod imp {
                 WM_MOUSEWHEEL => {
                     let hwnd = WindowFromPoint(pt);
                     if let Some(target) = hwnd_to_target(hwnd) {
-                        if let Some((nx, ny, landscape)) = client_norm_coords(hwnd, pt) {
+                        if let Some((_nx, _ny, landscape)) = client_norm_coords(hwnd, pt) {
                             let delta = (ms.mouseData >> 16) as i16;
+                            // Use safe center-line swipe so mouse-wheel scrolling never hits edge icons
                             let (ny1, ny2) = if delta > 0 {
-                                ((ny - 0.14).max(0.08), (ny + 0.14).min(0.92))
+                                (0.32_f32, 0.68_f32)
                             } else {
-                                ((ny + 0.14).min(0.92), (ny - 0.14).max(0.08))
+                                (0.68_f32, 0.32_f32)
                             };
                             emit_event(SyncEvent::Swipe {
                                 source_serial: target.serial,
-                                nx1: nx,
+                                nx1: 0.50,
                                 ny1,
-                                nx2: nx,
+                                nx2: 0.50,
                                 ny2,
-                                duration_ms: 160,
+                                duration_ms: 180,
                                 landscape,
                             });
                         }
@@ -418,10 +423,32 @@ mod imp {
                             landscape,
                             ..
                         } => {
-                            let (x1, y1) =
+                            let (mut x1, mut y1) =
                                 map_normalized_coords(t.width, t.height, *nx1, *ny1, *landscape);
-                            let (x2, y2) =
+                            let (mut x2, mut y2) =
                                 map_normalized_coords(t.width, t.height, *nx2, *ny2, *landscape);
+                            // If this is a real directional swipe (not a stationary long-press),
+                            // guarantee >= 100px travel so 720p screens never drop below Android touchSlop.
+                            let is_directional = (*nx1 - *nx2).abs() > 0.001 || (*ny1 - *ny2).abs() > 0.001;
+                            if is_directional {
+                                let dx = x2 as f32 - x1 as f32;
+                                let dy = y2 as f32 - y1 as f32;
+                                let px_dist = (dx * dx + dy * dy).sqrt();
+                                if px_dist > 1.0 && px_dist < 100.0 {
+                                    let scale = 100.0 / px_dist;
+                                    let (max_w, max_h) = if *landscape {
+                                        (t.width.max(t.height) as f32 - 1.0, t.width.min(t.height) as f32 - 1.0)
+                                    } else {
+                                        (t.width.min(t.height) as f32 - 1.0, t.width.max(t.height) as f32 - 1.0)
+                                    };
+                                    let mx = (x1 as f32 + x2 as f32) * 0.5;
+                                    let my = (y1 as f32 + y2 as f32) * 0.5;
+                                    x1 = (mx - dx * 0.5 * scale).clamp(0.0, max_w).round() as u32;
+                                    y1 = (my - dy * 0.5 * scale).clamp(0.0, max_h).round() as u32;
+                                    x2 = (mx + dx * 0.5 * scale).clamp(0.0, max_w).round() as u32;
+                                    y2 = (my + dy * 0.5 * scale).clamp(0.0, max_h).round() as u32;
+                                }
+                            }
                             format!("input swipe {x1} {y1} {x2} {y2} {duration_ms} &")
                         }
                         SyncEvent::Key { keycode, .. } => {

@@ -1392,6 +1392,220 @@ pub fn broadcast_text(serials: &[String], text: &str) -> Result<Vec<BroadcastRes
     broadcast_shell_input(serials, |_| format!("input text {escaped}"))
 }
 
+/// Safe, snappy directional scroll / page-flip across all target devices regardless of screen size.
+/// Directions: "up" (scroll feed down), "down" (scroll feed up), "left" (next page), "right" (prev page).
+pub fn broadcast_scroll(
+    serials: &[String],
+    direction: &str,
+    landscape: bool,
+) -> Result<Vec<BroadcastResult>, String> {
+    let (nx1, ny1, nx2, ny2) = match direction.to_ascii_lowercase().as_str() {
+        "up" | "down-page" => (0.50, 0.72, 0.50, 0.28),
+        "down" | "up-page" => (0.50, 0.28, 0.50, 0.72),
+        "left" | "next" => (0.82, 0.50, 0.18, 0.50),
+        "right" | "prev" => (0.18, 0.50, 0.82, 0.50),
+        other => {
+            return Err(format!(
+                "Invalid scroll direction '{other}'. Use: up, down, left, or right."
+            ))
+        }
+    };
+    broadcast_swipe_normalized(serials, nx1, ny1, nx2, ny2, 180, landscape)
+}
+
+fn unescape_xml_attr(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn extract_xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!("{attr}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn parse_bounds(bounds: &str) -> Option<(u32, u32, u32, u32)> {
+    // Format: "[x1,y1][x2,y2]"
+    let inner = bounds.strip_prefix('[')?.strip_suffix(']')?;
+    let (p1, p2) = inner.split_once("][")?;
+    let (x1, y1) = p1.split_once(',')?;
+    let (x2, y2) = p2.split_once(',')?;
+    let x1 = x1.parse::<u32>().ok()?;
+    let y1 = y1.parse::<u32>().ok()?;
+    let x2 = x2.parse::<u32>().ok()?;
+    let y2 = y2.parse::<u32>().ok()?;
+    if x2 > x1 && y2 > y1 {
+        Some((x1, y1, x2, y2))
+    } else {
+        None
+    }
+}
+
+/// Finds the best matching UI element by `text` or `content-desc` inside a `uiautomator` XML dump,
+/// returning `(center_x, center_y, matched_label)`. Prefers exact case-insensitive matches and
+/// smaller bounding boxes (specific buttons/icons rather than full-screen container views).
+pub fn find_ui_node_center(xml: &str, query: &str, exact: bool) -> Option<(u32, u32, String)> {
+    let q_lower = query.trim().to_ascii_lowercase();
+    if q_lower.is_empty() {
+        return None;
+    }
+
+    // (priority: 0 = exact, 1 = substring; area; cx; cy; label)
+    let mut best: Option<(u8, u64, u32, u32, String)> = None;
+
+    for chunk in xml.split("<node ").skip(1) {
+        let tag_end = chunk.find('>').unwrap_or(chunk.len());
+        let tag = &chunk[..tag_end];
+
+        let bounds_str = match extract_xml_attr(tag, "bounds") {
+            Some(b) => b,
+            None => continue,
+        };
+        let (x1, y1, x2, y2) = match parse_bounds(bounds_str) {
+            Some(b) => b,
+            None => continue,
+        };
+
+        let text = extract_xml_attr(tag, "text")
+            .map(unescape_xml_attr)
+            .unwrap_or_default();
+        let desc = extract_xml_attr(tag, "content-desc")
+            .map(unescape_xml_attr)
+            .unwrap_or_default();
+
+        let mut matched: Option<(u8, String)> = None;
+        for candidate in [&text, &desc] {
+            let trimmed = candidate.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if lower == q_lower {
+                matched = Some((0, trimmed.to_string()));
+                break;
+            } else if !exact && lower.contains(&q_lower) {
+                matched = Some((1, trimmed.to_string()));
+            }
+        }
+
+        if let Some((priority, label)) = matched {
+            let area = (x2 - x1) as u64 * (y2 - y1) as u64;
+            let cx = (x1 + x2) / 2;
+            let cy = (y1 + y2) / 2;
+            let is_better = match &best {
+                None => true,
+                Some((bp, ba, _, _, _)) => (priority, area) < (*bp, *ba),
+            };
+            if is_better {
+                best = Some((priority, area, cx, cy, label));
+            }
+        }
+    }
+
+    best.map(|(_, _, cx, cy, label)| (cx, cy, label))
+}
+
+/// Size-independent semantic tap: dumps the live UI tree (`uiautomator`) on every target phone in
+/// parallel, locates the button/app/label matching `query` on THAT phone's layout, and taps its center.
+pub fn broadcast_click_text(
+    serials: &[String],
+    query: &str,
+    exact: bool,
+) -> Result<Vec<BroadcastResult>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("Search text cannot be empty.".to_string());
+    }
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let mut results = Vec::with_capacity(serials.len());
+
+    thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|serial| {
+                let adb_ref = &adb;
+                scope.spawn(move || {
+                    let dump = new_hidden_command(adb_ref)
+                        .args([
+                            "-s",
+                            serial,
+                            "shell",
+                            "uiautomator dump /data/local/tmp/adb_mirror_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/adb_mirror_ui.xml",
+                        ])
+                        .output();
+
+                    let xml = match dump {
+                        Ok(out) if out.status.success() && !out.stdout.is_empty() => {
+                            String::from_utf8_lossy(&out.stdout).to_string()
+                        }
+                        Ok(out) => {
+                            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                            return BroadcastResult {
+                                serial: serial.clone(),
+                                ok: false,
+                                message: if err.is_empty() {
+                                    "uiautomator dump returned empty XML".to_string()
+                                } else {
+                                    err
+                                },
+                            };
+                        }
+                        Err(e) => {
+                            return BroadcastResult {
+                                serial: serial.clone(),
+                                ok: false,
+                                message: e.to_string(),
+                            };
+                        }
+                    };
+
+                    let Some((cx, cy, label)) = find_ui_node_center(&xml, q, exact) else {
+                        return BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: format!("'{q}' not found on screen"),
+                        };
+                    };
+
+                    let tap = new_hidden_command(adb_ref)
+                        .args(["-s", serial, "shell", "input", "tap", &cx.to_string(), &cy.to_string()])
+                        .output();
+                    match tap {
+                        Ok(o) if o.status.success() => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: true,
+                            message: format!("Tapped '{label}' at ({cx}, {cy})"),
+                        },
+                        Ok(o) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                        },
+                        Err(e) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: e.to_string(),
+                        },
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            if let Ok(r) = h.join() {
+                results.push(r);
+            }
+        }
+    });
+
+    Ok(results)
+}
+
 pub fn launch_gui_detached() -> Result<(), String> {
     let current = env::current_exe().map_err(|e| e.to_string())?;
     let gui_name = if cfg!(windows) {
@@ -1550,5 +1764,20 @@ mod tests {
         );
         let (p2, _) = allocate_port_range(&store, "192.168.68.128:5555");
         assert_ne!(p1, p2);
+    }
+
+    #[test]
+    fn test_find_ui_node_center() {
+        let xml = r#"<hierarchy><node text="" bounds="[0,0][1080,2400]" /><node text="Settings" content-desc="" bounds="[100,200][300,400]" /><node text="Settings shortcut" bounds="[0,0][1080,600]" /></hierarchy>"#;
+        // Exact match wins over substring and larger box
+        assert_eq!(
+            find_ui_node_center(xml, "settings", false),
+            Some((200, 300, "Settings".to_string()))
+        );
+        assert_eq!(
+            find_ui_node_center(xml, "shortcut", false),
+            Some((540, 300, "Settings shortcut".to_string()))
+        );
+        assert_eq!(find_ui_node_center(xml, "shortcut", true), None);
     }
 }

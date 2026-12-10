@@ -1,9 +1,9 @@
 use adb_mirror::{
-    adb_connect, adb_disconnect, adb_pair, broadcast_keyevent, broadcast_swipe_normalized,
-    broadcast_tap_normalized, broadcast_text, capture_screenshot, enable_wireless_adb,
-    get_device_note, get_status, launch_gui_detached, list_devices, load_config,
-    open_screenshots_folder, set_device_alias, set_device_note, start_all, start_mirror, stop_all,
-    stop_mirror, tile_mirror_windows, MirrorOptions,
+    adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
+    broadcast_scroll, broadcast_swipe_normalized, broadcast_tap_normalized, broadcast_text,
+    capture_screenshot, enable_wireless_adb, get_device_note, get_status, launch_gui_detached,
+    list_devices, load_config, open_screenshots_folder, set_device_alias, set_device_note,
+    start_all, start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
@@ -162,6 +162,28 @@ enum BroadcastAction {
     /// Type text concurrently on all target devices
     Text {
         text: String,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+    /// Size-independent tap: locate a button/app by visible text on each device and tap its center
+    ClickText {
+        /// Visible label or content-description to tap (e.g. "Settings", "Confirm")
+        query: String,
+        /// Require an exact case-insensitive match instead of substring match
+        #[arg(long)]
+        exact: bool,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+    /// Clean, safe-zone directional scroll or page-flip across all target devices (up|down|left|right)
+    Scroll {
+        /// Direction: up, down, left (next page), or right (prev page)
+        direction: String,
+        /// Target landscape orientation
+        #[arg(long)]
+        landscape: bool,
         /// Specific serials (defaults to all online devices)
         #[arg(long = "serial")]
         serials: Vec<String>,
@@ -693,6 +715,18 @@ fn main() -> ExitCode {
                 BroadcastAction::Text { text, serials } => {
                     resolve_target_serials(&serials).and_then(|s| broadcast_text(&s, &text))
                 }
+                BroadcastAction::ClickText {
+                    query,
+                    exact,
+                    serials,
+                } => resolve_target_serials(&serials)
+                    .and_then(|s| broadcast_click_text(&s, &query, exact)),
+                BroadcastAction::Scroll {
+                    direction,
+                    landscape,
+                    serials,
+                } => resolve_target_serials(&serials)
+                    .and_then(|s| broadcast_scroll(&s, &direction, landscape)),
             };
 
             match res {

@@ -2,11 +2,11 @@
 
 use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
-    adb_connect, adb_disconnect, adb_pair, broadcast_keyevent, capture_screenshot,
-    enable_wireless_adb, find_adb, find_scrcpy, forget_wifi_host,
-    last_session_disconnected_unexpectedly, list_devices, load_config, open_screenshots_folder,
-    save_config, set_device_alias, set_device_note, start_all, start_mirror, stop_all, stop_mirror,
-    tile_mirror_windows, DeviceInfo, MirrorOptions, Transport,
+    adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
+    broadcast_scroll, capture_screenshot, enable_wireless_adb, find_adb, find_scrcpy,
+    forget_wifi_host, last_session_disconnected_unexpectedly, list_devices, load_config,
+    open_screenshots_folder, save_config, set_device_alias, set_device_note, start_all,
+    start_mirror, stop_all, stop_mirror, tile_mirror_windows, DeviceInfo, MirrorOptions, Transport,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -44,6 +44,14 @@ enum WorkerCmd {
         serials: Vec<String>,
         keycode: String,
     },
+    BroadcastScroll {
+        serials: Vec<String>,
+        direction: String,
+    },
+    BroadcastClickText {
+        serials: Vec<String>,
+        query: String,
+    },
 }
 
 enum WorkerEvent {
@@ -75,6 +83,7 @@ struct MirrorApp {
     toast: Option<Toast>,
     options: MirrorOptions,
     wifi_input: String,
+    tap_text_input: String,
     show_pair_bar: bool,
     pair_addr_input: String,
     pair_code_input: String,
@@ -301,7 +310,59 @@ impl MirrorApp {
                                 let ok_cnt = results.iter().filter(|r| r.ok).count();
                                 WorkerEvent::Toast {
                                     ok: ok_cnt == results.len(),
-                                    message: format!("Sent {keycode} to {ok_cnt}/{} device(s)", results.len()),
+                                    message: format!(
+                                        "Sent {keycode} to {ok_cnt}/{} device(s)",
+                                        results.len()
+                                    ),
+                                }
+                            }
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
+                        };
+                        let _ = evt_tx.send(ev);
+                    }
+                    WorkerCmd::BroadcastScroll { serials, direction } => {
+                        let ev = match broadcast_scroll(&serials, &direction, false) {
+                            Ok(results) => {
+                                let ok_cnt = results.iter().filter(|r| r.ok).count();
+                                WorkerEvent::Toast {
+                                    ok: ok_cnt == results.len(),
+                                    message: format!(
+                                        "Scrolled {direction} on {ok_cnt}/{} device(s)",
+                                        results.len()
+                                    ),
+                                }
+                            }
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
+                        };
+                        let _ = evt_tx.send(ev);
+                    }
+                    WorkerCmd::BroadcastClickText { serials, query } => {
+                        let ev = match broadcast_click_text(&serials, &query, false) {
+                            Ok(results) => {
+                                let ok_cnt = results.iter().filter(|r| r.ok).count();
+                                let detail = results
+                                    .iter()
+                                    .filter(|r| !r.ok)
+                                    .map(|r| format!("{}: {}", r.serial, r.message))
+                                    .collect::<Vec<_>>()
+                                    .join("; ");
+                                let msg = if detail.is_empty() {
+                                    format!("Tapped '{query}' on {ok_cnt}/{} device(s)", results.len())
+                                } else {
+                                    format!(
+                                        "Tapped '{query}' on {ok_cnt}/{} ({detail})",
+                                        results.len()
+                                    )
+                                };
+                                WorkerEvent::Toast {
+                                    ok: ok_cnt > 0,
+                                    message: msg,
                                 }
                             }
                             Err(e) => WorkerEvent::Toast {
@@ -331,6 +392,7 @@ impl MirrorApp {
             toast: None,
             options,
             wifi_input: String::new(),
+            tap_text_input: String::new(),
             show_pair_bar: false,
             pair_addr_input: String::new(),
             pair_code_input: String::new(),
@@ -952,6 +1014,73 @@ impl eframe::App for MirrorApp {
                                             self.send(WorkerCmd::BroadcastKey {
                                                 serials: targets.clone(),
                                                 keycode: keycode.to_string(),
+                                            });
+                                        }
+                                    }
+                                },
+                            );
+                        });
+
+                        // Second row inside Sync Bar: Size-independent Tap-by-Text + Safe Scroll/Page buttons
+                        let sync_targets = self.synced_online_serials();
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Tap Text:")
+                                    .size(11.0)
+                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                            );
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.tap_text_input)
+                                    .hint_text("Button/app name (works on any size)")
+                                    .desired_width(185.0),
+                            );
+                            let enter = resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let tap_btn = ui
+                                .add_enabled(
+                                    !sync_targets.is_empty() && !self.tap_text_input.trim().is_empty(),
+                                    egui::Button::new(egui::RichText::new("Tap All").size(11.0))
+                                        .fill(egui::Color32::from_rgb(16, 152, 108))
+                                        .corner_radius(5.0),
+                                )
+                                .on_hover_text(
+                                    "Finds this exact label via UI tree on each phone separately and taps its center (size/model independent)",
+                                );
+                            if (tap_btn.clicked() || enter)
+                                && !sync_targets.is_empty()
+                                && !self.tap_text_input.trim().is_empty()
+                            {
+                                let q = self.tap_text_input.trim().to_string();
+                                self.send(WorkerCmd::BroadcastClickText {
+                                    serials: sync_targets.clone(),
+                                    query: q,
+                                });
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    for (lbl, dir, tip) in [
+                                        ("Pg →", "left", "Flip to next page (right-to-left swipe)"),
+                                        ("Pg ←", "right", "Flip to previous page (left-to-right swipe)"),
+                                        ("Scroll ↓", "up", "Scroll down feed (snappy safe-zone swipe)"),
+                                        ("Scroll ↑", "down", "Scroll up feed (snappy safe-zone swipe)"),
+                                    ] {
+                                        if ui
+                                            .add_enabled(
+                                                !sync_targets.is_empty(),
+                                                egui::Button::new(
+                                                    egui::RichText::new(lbl).size(10.5),
+                                                )
+                                                .corner_radius(5.0),
+                                            )
+                                            .on_hover_text(tip)
+                                            .clicked()
+                                        {
+                                            self.send(WorkerCmd::BroadcastScroll {
+                                                serials: sync_targets.clone(),
+                                                direction: dir.to_string(),
                                             });
                                         }
                                     }

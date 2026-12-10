@@ -145,6 +145,8 @@ adb-mirror open-shots --json
 # Broadcast synchronized input concurrently across all online (or selected) devices
 adb-mirror broadcast tap 0.5 0.5 --json
 adb-mirror broadcast swipe 0.5 0.8 0.5 0.2 --ms 250 --json
+adb-mirror broadcast scroll left --json                 # Safe-zone page flip (up|down|left|right)
+adb-mirror broadcast click-text "Settings" --json        # Size/model-independent tap by visible label
 adb-mirror broadcast key HOME --json
 adb-mirror broadcast text "hello world" --json
 adb-mirror broadcast tap 0.5 0.5 --serial SERIAL1 --serial SERIAL2 --json

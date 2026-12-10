@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="MirrorPilot">
+  <!-- App tile (Ink) -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#0E1525"/>
+  <!-- Device: phone outline (Mist) -->
+  <rect x="50" y="38" width="104" height="180" rx="24" fill="none" stroke="#E6EDF5" stroke-width="20"/>
+  <!-- Pilot arrow (Pilot Teal): the "you are in control" glyph, keylined in Ink so it reads at 16 px -->
+  <path d="M112 104 L226 154 L176 172 L158 224 Z"
+        fill="#19D3B4" stroke="#0E1525" stroke-width="14" stroke-linejoin="round" paint-order="stroke"/>
+</svg>

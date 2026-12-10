@@ -1,3 +1,4 @@
+pub mod brand;
 pub mod automation;
 pub mod mcp;
 pub mod sync;

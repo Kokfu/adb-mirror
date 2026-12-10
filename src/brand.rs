@@ -1,0 +1,194 @@
+//! Single source of truth for product identity, plus the one-time, non-destructive
+//! migration of user data from the legacy `ADB Mirror` product.
+//!
+//! Every user-visible name, executable name, data-directory name and MCP identity is
+//! defined here so that a rename is a change to this file only. The legacy values are
+//! kept so that existing installs keep working (see `DROIDPILOT_MASTER_PLAN.md`, §Migration).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Human-facing product name (window titles, shortcuts, docs).
+pub const PRODUCT_NAME: &str = "DroidPilot";
+/// One-line positioning used in `--help`, About and the README.
+pub const TAGLINE: &str = "Mirror. Control. Automate.";
+/// CLI binary / command name.
+pub const CLI_NAME: &str = "droidpilot";
+/// GUI binary name (without `.exe`).
+pub const GUI_NAME: &str = "droidpilot-gui";
+/// Identity reported in the MCP `initialize` handshake and used as the suggested
+/// `mcpServers` key in client configs.
+pub const MCP_SERVER_NAME: &str = "droidpilot";
+/// Folder under `%LOCALAPPDATA%` that holds config, sessions, automations and logs.
+pub const DATA_DIR_NAME: &str = "DroidPilot";
+/// Folder under `Pictures` for screenshots.
+pub const SCREENSHOTS_DIR_NAME: &str = "DroidPilot";
+
+/// Pre-rebrand identity. Kept for migration and the deprecated `adb-mirror` alias.
+pub mod legacy {
+    pub const PRODUCT_NAME: &str = "ADB Mirror";
+    pub const CLI_NAME: &str = "adb-mirror";
+    pub const GUI_NAME: &str = "adb-mirror-gui";
+    pub const MCP_SERVER_NAME: &str = "adb-mirror";
+    pub const DATA_DIR_NAME: &str = "adb-mirror";
+}
+
+/// User state files that are copied from the legacy data directory.
+///
+/// Binaries (`adb-mirror*.exe`, `.ico`) that `install.ps1` historically placed in the same
+/// folder are deliberately *not* copied: the new installer lays down its own.
+pub const MIGRATED_FILES: &[&str] = &[
+    "config.json",      // options, aliases, saved Wi-Fi hosts, DPAPI-encrypted notes/PINs
+    "automations.json", // user routines
+    "agent_pause.json", // Human Takeover state — carried over so a pause is never silently lifted
+];
+
+/// Marker written into the new data directory after a migration attempt.
+pub const MIGRATION_MARKER: &str = "MIGRATED_FROM_ADB_MIRROR.txt";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MigrationOutcome {
+    /// No legacy directory exists: fresh install.
+    NothingToMigrate,
+    /// The new directory already holds user state (or a marker): never overwrite it.
+    AlreadyMigrated,
+    /// Files were copied. The legacy directory is left untouched.
+    Migrated { copied: Vec<String> },
+}
+
+/// Copies user state from `legacy_dir` into `new_dir` exactly once.
+///
+/// Guarantees (covered by unit tests):
+/// * never deletes, moves or modifies anything in `legacy_dir`;
+/// * never overwrites a file that already exists in `new_dir`;
+/// * runs at most once (a marker file records the attempt);
+/// * DPAPI-encrypted notes stay valid: DPAPI blobs are bound to the Windows user, not
+///   to a path, and no extra entropy is used, so a byte-for-byte copy decrypts as before.
+pub fn migrate_legacy_data(legacy_dir: &Path, new_dir: &Path) -> Result<MigrationOutcome, String> {
+    if !legacy_dir.is_dir() {
+        return Ok(MigrationOutcome::NothingToMigrate);
+    }
+    if new_dir.join(MIGRATION_MARKER).exists() || new_dir.join("config.json").exists() {
+        return Ok(MigrationOutcome::AlreadyMigrated);
+    }
+    fs::create_dir_all(new_dir).map_err(|e| format!("create {}: {e}", new_dir.display()))?;
+
+    let mut copied = Vec::new();
+    for name in MIGRATED_FILES {
+        let src = legacy_dir.join(name);
+        let dst = new_dir.join(name);
+        if src.is_file() && !dst.exists() {
+            fs::copy(&src, &dst).map_err(|e| format!("copy {name}: {e}"))?;
+            copied.push((*name).to_string());
+        }
+    }
+
+    let marker = format!(
+        "{PRODUCT_NAME} copied your {} data on first launch.\n\
+         Source (left untouched): {}\n\
+         Files copied: {}\n\
+         You can delete the old folder once you no longer use {}.\n",
+        legacy::PRODUCT_NAME,
+        legacy_dir.display(),
+        if copied.is_empty() { "none".to_string() } else { copied.join(", ") },
+        legacy::PRODUCT_NAME,
+    );
+    fs::write(new_dir.join(MIGRATION_MARKER), marker)
+        .map_err(|e| format!("write migration marker: {e}"))?;
+    Ok(MigrationOutcome::Migrated { copied })
+}
+
+/// `%LOCALAPPDATA%` (or the temp dir on non-Windows / unusual environments).
+pub fn local_app_data_root() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dp-migrate-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fresh_install_has_nothing_to_migrate() {
+        let root = scratch("fresh");
+        let out = migrate_legacy_data(&root.join("adb-mirror"), &root.join("DroidPilot")).unwrap();
+        assert_eq!(out, MigrationOutcome::NothingToMigrate);
+        assert!(!root.join("DroidPilot").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn copies_state_once_and_leaves_legacy_untouched() {
+        let root = scratch("copy");
+        let old = root.join("adb-mirror");
+        let new = root.join("DroidPilot");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("config.json"), br#"{"device_notes":{"x":"dpapi:00ff"}}"#).unwrap();
+        fs::write(old.join("automations.json"), b"[]").unwrap();
+        fs::write(old.join("adb-mirror.exe"), b"MZ").unwrap();
+
+        let out = migrate_legacy_data(&old, &new).unwrap();
+        assert_eq!(
+            out,
+            MigrationOutcome::Migrated {
+                copied: vec!["config.json".into(), "automations.json".into()]
+            }
+        );
+        // byte-identical copy (DPAPI blobs must survive verbatim)
+        assert_eq!(
+            fs::read(new.join("config.json")).unwrap(),
+            fs::read(old.join("config.json")).unwrap()
+        );
+        // legacy untouched, binaries not copied
+        assert!(old.join("config.json").exists());
+        assert!(old.join("adb-mirror.exe").exists());
+        assert!(!new.join("adb-mirror.exe").exists());
+        assert!(new.join(MIGRATION_MARKER).exists());
+
+        // second run is a no-op even if the legacy config changes later
+        fs::write(old.join("config.json"), b"{}").unwrap();
+        assert_eq!(migrate_legacy_data(&old, &new).unwrap(), MigrationOutcome::AlreadyMigrated);
+        assert_ne!(fs::read(new.join("config.json")).unwrap(), b"{}".to_vec());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn never_overwrites_existing_new_state() {
+        let root = scratch("keep");
+        let old = root.join("adb-mirror");
+        let new = root.join("DroidPilot");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(old.join("config.json"), b"old").unwrap();
+        fs::write(new.join("config.json"), b"new").unwrap();
+        assert_eq!(migrate_legacy_data(&old, &new).unwrap(), MigrationOutcome::AlreadyMigrated);
+        assert_eq!(fs::read(new.join("config.json")).unwrap(), b"new");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn carries_over_human_takeover_pause() {
+        let root = scratch("pause");
+        let old = root.join("adb-mirror");
+        let new = root.join("DroidPilot");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("agent_pause.json"), br#"{"paused":true,"reason":"GUI"}"#).unwrap();
+        migrate_legacy_data(&old, &new).unwrap();
+        assert!(fs::read_to_string(new.join("agent_pause.json")).unwrap().contains("true"));
+        let _ = fs::remove_dir_all(root);
+    }
+}

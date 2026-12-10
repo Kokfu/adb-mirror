@@ -20,7 +20,10 @@ enum WorkerCmd {
         label: String,
         opts: MirrorOptions,
     },
-    StartAll(MirrorOptions),
+    StartAll {
+        opts: MirrorOptions,
+        force: bool,
+    },
     Stop(String),
     StopAll,
     Connect(String),
@@ -115,8 +118,8 @@ impl MirrorApp {
                         let _ = evt_tx.send(ev);
                         emit_refresh(&evt_tx);
                     }
-                    WorkerCmd::StartAll(opts) => {
-                        let ev = match start_all(&opts, false) {
+                    WorkerCmd::StartAll { opts, force } => {
+                        let ev = match start_all(&opts, force) {
                             Ok(results) => {
                                 if results.is_empty() {
                                     WorkerEvent::Toast {
@@ -366,7 +369,7 @@ impl MirrorApp {
                                     self.devices.iter().any(|d| d.online && !d.mirroring);
                                 if has_unmirrored_online {
                                     let opts = self.options.clone();
-                                    self.send(WorkerCmd::StartAll(opts));
+                                    self.send(WorkerCmd::StartAll { opts, force: false });
                                 }
                             }
                         }
@@ -504,7 +507,7 @@ impl eframe::App for MirrorApp {
                             .clicked()
                         {
                             let opts = self.options.clone();
-                            self.send(WorkerCmd::StartAll(opts));
+                            self.send(WorkerCmd::StartAll { opts, force: false });
                         }
                     });
                 });
@@ -828,12 +831,40 @@ impl eframe::App for MirrorApp {
                         .inner_margin(12.0)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(
-                                egui::RichText::new("Mirror Options (applied to new sessions)")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(egui::Color32::from_rgb(203, 213, 225)),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Mirror Options (applied to new sessions)")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(203, 213, 225)),
+                                );
+                                if mirroring_count > 0 {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new("Apply & Restart Mirrors")
+                                                            .size(11.0)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(egui::Color32::from_rgb(37, 99, 235))
+                                                    .corner_radius(5.0),
+                                                )
+                                                .on_hover_text(
+                                                    "Restart all active mirror windows using these options",
+                                                )
+                                                .clicked()
+                                            {
+                                                let opts = self.options.clone();
+                                                self.send(WorkerCmd::StartAll { opts, force: true });
+                                            }
+                                        },
+                                    );
+                                }
+                            });
                             ui.add_space(6.0);
                             ui.horizontal_wrapped(|ui| {
                                 changed |= ui
@@ -854,7 +885,7 @@ impl eframe::App for MirrorApp {
                                 changed |= ui
                                     .checkbox(&mut self.options.keyboard_uhid, "HID keyboard")
                                     .on_hover_text(
-                                        "Uses --keyboard=uhid (physical hardware keyboard emulation) to help type on lockscreens & secure fields",
+                                        "Uses --keyboard=uhid (virtual physical keyboard). After restarting the mirror, click the phone window and type directly on your PC keyboard (Space/Enter opens PIN prompt, type PIN/password + Enter to unlock even on a black lockscreen).",
                                     )
                                     .changed();
                                 changed |= ui

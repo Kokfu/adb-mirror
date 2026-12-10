@@ -121,6 +121,8 @@ pub struct MirrorSession {
     pub serial: String,
     pub model: Option<String>,
     pub pid: u32,
+    #[serde(default)]
+    pub port: u16,
     pub started_at_unix: u64,
     pub window_title: String,
     pub log_path: String,
@@ -714,6 +716,30 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
+fn allocate_port_range(store: &SessionStore, serial: &str) -> (u16, u16) {
+    let used_ports: std::collections::HashSet<u16> =
+        store.sessions.values().map(|s| s.port).collect();
+
+    // Deterministic starting slot from serial so each device prefers its own port range
+    let hash: usize = serial
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    let start_slot = hash % 120;
+
+    for offset in 0..120 {
+        let slot = (start_slot + offset) % 120;
+        let base = 27200u16 + (slot as u16) * 10;
+        if used_ports.contains(&base) {
+            continue;
+        }
+        // Verify the base port is actually free on localhost right now
+        if std::net::TcpListener::bind(("127.0.0.1", base)).is_ok() {
+            return (base, base + 9);
+        }
+    }
+    (28500, 28509)
+}
+
 pub fn start_mirror(
     serial: &str,
     display_label: Option<&str>,
@@ -743,8 +769,9 @@ pub fn start_mirror(
     }
 
     let slot = store.sessions.len() as u32;
-    let window_x = 64 + (slot % 6) * 58;
-    let window_y = 54 + (slot % 6) * 42;
+    let window_x = 40 + (slot % 4) * 350;
+    let window_y = 40 + (slot / 4) * 60;
+    let (port_start, port_end) = allocate_port_range(&store, serial);
 
     let alias = opts.device_aliases.get(serial).map(|s| s.as_str());
     let chosen_name = alias
@@ -762,6 +789,8 @@ pub fn start_mirror(
     let mut args: Vec<String> = vec![
         "-s".to_string(),
         serial.to_string(),
+        "--port".to_string(),
+        format!("{port_start}:{port_end}"),
         "--window-title".to_string(),
         title.clone(),
     ];
@@ -878,6 +907,7 @@ pub fn start_mirror(
         serial: serial.to_string(),
         model: chosen_name.map(|s| s.to_string()),
         pid,
+        port: port_start,
         started_at_unix: now_unix(),
         window_title: title,
         log_path: log_file_path.display().to_string(),
@@ -904,12 +934,12 @@ pub fn start_all(opts: &MirrorOptions, force: bool) -> Result<Vec<StartResult>, 
     }
 
     let mut results = Vec::new();
-    for dev in online {
+    for dev in &online {
         let label = dev.display_name();
         match start_mirror(&dev.serial, Some(&label), opts, force) {
             Ok(res) => results.push(res),
             Err(err) => results.push(StartResult {
-                serial: dev.serial,
+                serial: dev.serial.clone(),
                 started: false,
                 already_running: false,
                 pid: None,
@@ -918,6 +948,22 @@ pub fn start_all(opts: &MirrorOptions, force: bool) -> Result<Vec<StartResult>, 
             }),
         }
     }
+
+    // Verify all newly started sessions survived initial ADB/Wi-Fi handshake; retry once if any exited
+    thread::sleep(Duration::from_millis(1200));
+    for res in &mut results {
+        let died_early = res.started && res.pid.map(|p| !is_scrcpy_pid_alive(p)).unwrap_or(true);
+        if died_early {
+            let label = online
+                .iter()
+                .find(|d| d.serial == res.serial)
+                .map(|d| d.display_name());
+            if let Ok(retry) = start_mirror(&res.serial, label.as_deref(), opts, true) {
+                *res = retry;
+            }
+        }
+    }
+
     Ok(results)
 }
 

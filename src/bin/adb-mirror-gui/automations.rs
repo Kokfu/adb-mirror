@@ -1,7 +1,9 @@
 //! Automations screen: routine list, step builder, macro recorder, run log.
 
 use super::*;
+use crate::icons::Icon;
 use crate::theme;
+use crate::widgets::{Btn, Kind};
 impl MirrorApp {
     pub(super) fn render_automations_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let is_recording = self.sync_ctrl.is_recording();
@@ -27,7 +29,7 @@ impl MirrorApp {
         // Row 1: Automation selector + New / Duplicate / Delete
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("Routine:")
+                egui::RichText::new("Automation")
                     .size(12.0)
                     .color(theme::cur().faint),
             );
@@ -46,11 +48,11 @@ impl MirrorApp {
                     }
                 });
 
-            if ui
-                .add_enabled(
-                    !self.auto_running,
-                    egui::Button::new("+ New").corner_radius(5.0),
-                )
+            if Btn::secondary("New")
+                .icon(Icon::Plus)
+                .small()
+                .enabled(!self.auto_running)
+                .show(ui)
                 .clicked()
             {
                 let n = self.automations.len() + 1;
@@ -67,11 +69,10 @@ impl MirrorApp {
                 self.persist_automations();
             }
 
-            if ui
-                .add_enabled(
-                    !self.auto_running,
-                    egui::Button::new("Duplicate").corner_radius(5.0),
-                )
+            if Btn::secondary("Duplicate")
+                .small()
+                .enabled(!self.auto_running)
+                .show(ui)
                 .clicked()
             {
                 let mut cloned = self.automations[self.selected_auto_idx].clone();
@@ -82,11 +83,10 @@ impl MirrorApp {
                 self.persist_automations();
             }
 
-            if ui
-                .add_enabled(
-                    !self.auto_running,
-                    egui::Button::new("Export").corner_radius(5.0),
-                )
+            if Btn::secondary("Export")
+                .small()
+                .enabled(!self.auto_running)
+                .show(ui)
                 .on_hover_text("Copy this automation as shareable JSON to clipboard")
                 .clicked()
             {
@@ -98,11 +98,10 @@ impl MirrorApp {
                 }
             }
 
-            if ui
-                .add_enabled(
-                    !self.auto_running,
-                    egui::Button::new("Import").corner_radius(5.0),
-                )
+            if Btn::secondary("Import")
+                .small()
+                .enabled(!self.auto_running)
+                .show(ui)
                 .on_hover_text("Import a shared automation JSON")
                 .clicked()
             {
@@ -110,12 +109,10 @@ impl MirrorApp {
             }
 
             if self.automations.len() > 1
-                && ui
-                    .add_enabled(
-                        !self.auto_running,
-                        egui::Button::new(egui::RichText::new("Delete").color(theme::cur().red))
-                            .corner_radius(5.0),
-                    )
+                && Btn::new(Kind::Danger, "Delete")
+                    .small()
+                    .enabled(!self.auto_running)
+                    .show(ui)
                     .clicked()
             {
                 self.automations.remove(self.selected_auto_idx);
@@ -181,9 +178,9 @@ impl MirrorApp {
             .stroke(egui::Stroke::new(
                 1.0_f32,
                 if is_recording {
-                    egui::Color32::from_rgb(239, 68, 68)
+                    theme::cur().red
                 } else if self.auto_running {
-                    egui::Color32::from_rgb(16, 185, 129)
+                    theme::cur().accent
                 } else {
                     theme::cur().border
                 },
@@ -195,7 +192,7 @@ impl MirrorApp {
                 let auto = &mut self.automations[self.selected_auto_idx];
 
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Name:").size(11.5));
+                    ui.label(egui::RichText::new("Name").size(11.5));
                     if ui
                         .add_enabled(
                             !self.auto_running,
@@ -206,7 +203,7 @@ impl MirrorApp {
                         modified = true;
                     }
 
-                    ui.label(egui::RichText::new("Repeat:").size(11.5));
+                    ui.label(egui::RichText::new("Repeat").size(11.5));
                     egui::ComboBox::from_id_salt("repeat_combo")
                         .selected_text(format!("{}x", auto.repeat.max(1)))
                         .width(56.0)
@@ -221,7 +218,7 @@ impl MirrorApp {
                             }
                         });
 
-                    ui.label(egui::RichText::new("Every:").size(11.5));
+                    ui.label(egui::RichText::new("Run every").size(11.5));
                     let sched_lbl = if auto.schedule_mins == 0 {
                         "Off".to_string()
                     } else {
@@ -255,69 +252,35 @@ impl MirrorApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.auto_running {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("Stop")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(egui::Color32::from_rgb(190, 48, 60))
-                                    .corner_radius(6.0),
-                                )
-                                .clicked()
-                            {
+                            if Btn::new(Kind::Danger, "Stop").icon(Icon::Stop).show(ui).clicked() {
                                 want_stop_run = true;
                             }
-                        } else if ui
-                            .add_enabled(
-                                !targets.is_empty() && !is_recording,
-                                egui::Button::new(
-                                    egui::RichText::new(format!("Run ({} dev)", targets.len()))
-                                        .size(12.0)
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(if targets.is_empty() {
-                                    egui::Color32::from_rgb(51, 65, 85)
-                                } else {
-                                    egui::Color32::from_rgb(16, 152, 108)
-                                })
-                                .corner_radius(6.0),
-                            )
-                            .on_hover_text(
-                                "Run all steps concurrently across the checked online devices in 'Run On' below",
-                            )
-                            .clicked()
-                        {
-                            want_start_run = true;
+                        } else {
+                            let run_label = match targets.len() {
+                                0 => "Run".to_string(),
+                                1 => "Run on 1 phone".to_string(),
+                                n => format!("Run on {n} phones"),
+                            };
+                            if Btn::primary(&run_label)
+                                .icon(Icon::Play)
+                                .enabled(!targets.is_empty() && !is_recording)
+                                .show(ui)
+                                .on_hover_text("Runs every step on the phones ticked under \"Run on\", all at once")
+                                .clicked()
+                            {
+                                want_start_run = true;
+                            }
                         }
-
-                        let rec_lbl = if is_recording {
-                            "Stop Rec"
+                        let rec = if is_recording {
+                            Btn::new(Kind::Danger, "Stop recording").icon(Icon::Stop)
                         } else {
-                            "Record"
+                            Btn::secondary("Record").icon(Icon::Camera)
                         };
-                        let rec_fill = if is_recording {
-                            egui::Color32::from_rgb(220, 38, 38)
-                        } else {
-                            egui::Color32::from_rgb(71, 85, 105)
-                        };
-                        if ui
-                            .add_enabled(
-                                !self.auto_running,
-                                egui::Button::new(
-                                    egui::RichText::new(rec_lbl)
-                                        .size(11.5)
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(rec_fill)
-                                .corner_radius(6.0),
-                            )
+                        if rec
+                            .enabled(!self.auto_running)
+                            .show(ui)
                             .on_hover_text(
-                                "Click Record, then tap/swipe/scroll/type on any mirrored phone window to capture steps automatically",
+                                "Click Record, then tap, swipe, scroll or type in any mirrored phone window to capture steps",
                             )
                             .clicked()
                         {
@@ -330,7 +293,7 @@ impl MirrorApp {
                     ui.add_space(5.0);
                     ui.label(
                         egui::RichText::new(
-                            "RECORDING LIVE — Interact with any mirrored phone window (tap, swipe, scroll, right-click Back, middle-click Home, type). Steps appear below automatically!",
+                            "Recording. Use any mirrored phone window: tap, swipe, scroll, type; right-click for Back, middle-click for Home. Steps appear below as you go.",
                         )
                         .size(11.0)
                         .color(theme::cur().red),
@@ -339,7 +302,7 @@ impl MirrorApp {
                     ui.add_space(5.0);
                     ui.label(
                         egui::RichText::new(format!(
-                            "Running Loop {loop_i}/{} · Step {} — {summary}",
+                            "Running: round {loop_i} of {} · step {} · {summary}",
                             auto.repeat.max(1),
                             step_i + 1
                         ))
@@ -378,7 +341,7 @@ impl MirrorApp {
 
         ui.add_space(6.0);
 
-        // Row 2.5: Per-Automation Device Selector ("Run On:")
+        // Row 2.5: Per-Automation Device Selector ("Run on")
         let online_devices: Vec<(String, String)> = self
             .devices
             .iter()
@@ -395,28 +358,32 @@ impl MirrorApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        egui::RichText::new("Run On:")
+                        egui::RichText::new("Run on")
                             .size(11.5)
                             .strong()
                             .color(theme::cur().faint),
                     );
                     if online_devices.is_empty() {
                         ui.label(
-                            egui::RichText::new("No online devices connected")
+                            egui::RichText::new("No phones online")
                                 .size(11.0)
                                 .color(theme::cur().faint),
                         );
                     } else {
                         let auto = &mut self.automations[self.selected_auto_idx];
-                        if ui
-                            .add_enabled(!self.auto_running, egui::Button::new("All").small())
+                        if Btn::secondary("All")
+                            .small()
+                            .enabled(!self.auto_running)
+                            .show(ui)
                             .clicked()
                         {
                             auto.excluded_serials.clear();
                             modified = true;
                         }
-                        if ui
-                            .add_enabled(!self.auto_running, egui::Button::new("None").small())
+                        if Btn::secondary("None")
+                            .small()
+                            .enabled(!self.auto_running)
+                            .show(ui)
                             .clicked()
                         {
                             auto.excluded_serials =
@@ -451,7 +418,7 @@ impl MirrorApp {
         // Row 3: "+ Add Step" plain-English visual chip palette
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new("Add Step:")
+                egui::RichText::new("Add a step")
                     .size(11.5)
                     .strong()
                     .color(theme::cur().faint),
@@ -459,8 +426,7 @@ impl MirrorApp {
             let mut add_step: Option<AutomationStep> = None;
             let enabled = !self.auto_running;
 
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ Unlock").corner_radius(5.0))
+            if Btn::secondary("Unlock").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .on_hover_text(
                     "Wake screen, swipe up, and automatically enter each phone's saved Note/PIN if locked",
                 )
@@ -469,8 +435,7 @@ impl MirrorApp {
                 add_step = Some(AutomationStep::Unlock { pin: String::new() });
             }
 
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ Website").corner_radius(5.0))
+            if Btn::secondary("Website").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .clicked()
             {
                 add_step = Some(AutomationStep::OpenUrl {
@@ -478,16 +443,14 @@ impl MirrorApp {
                     browser: "chrome".to_string(),
                 });
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ App/Game").corner_radius(5.0))
+            if Btn::secondary("App or game").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .clicked()
             {
                 add_step = Some(AutomationStep::LaunchApp {
                     package: "com.android.chrome".to_string(),
                 });
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ Tap Text").corner_radius(5.0))
+            if Btn::secondary("Tap text").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .clicked()
             {
                 add_step = Some(AutomationStep::TapText {
@@ -495,8 +458,7 @@ impl MirrorApp {
                     exact: false,
                 });
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ If Text->Tap").corner_radius(5.0))
+            if Btn::secondary("Tap if shown").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .on_hover_text("Optional conditional tap: taps if visible on screen, skips cleanly if absent (great for popups)")
                 .clicked()
             {
@@ -505,8 +467,7 @@ impl MirrorApp {
                     exact: false,
                 });
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ Wait Text").corner_radius(5.0))
+            if Btn::secondary("Wait for text").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .clicked()
             {
                 add_step = Some(AutomationStep::WaitText {
@@ -514,54 +475,40 @@ impl MirrorApp {
                     timeout_secs: 12,
                 });
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ Scroll").corner_radius(5.0))
+            if Btn::secondary("Scroll").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .clicked()
             {
                 add_step = Some(AutomationStep::Scroll {
                     direction: "up".to_string(),
                 });
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ Type").corner_radius(5.0))
+            if Btn::secondary("Type").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .clicked()
             {
                 add_step = Some(AutomationStep::TypeText {
                     text: "hello".to_string(),
                 });
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ Button").corner_radius(5.0))
+            if Btn::secondary("Key").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .clicked()
             {
                 add_step = Some(AutomationStep::PressKey {
                     keycode: "HOME".to_string(),
                 });
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ Wait").corner_radius(5.0))
+            if Btn::secondary("Wait").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .clicked()
             {
                 add_step = Some(AutomationStep::Wait { ms: 1000 });
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("+ Shot").corner_radius(5.0))
+            if Btn::secondary("Screenshot").icon(Icon::Plus).small().enabled(enabled).show(ui)
                 .clicked()
             {
                 add_step = Some(AutomationStep::Screenshot);
             }
 
             if let Some(first_online) = targets.first().cloned() {
-                if ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(
-                            egui::RichText::new("Load Apps")
-                                .size(11.0)
-                                .color(theme::cur().sky),
-                        )
-                        .corner_radius(5.0),
-                    )
+                if Btn::new(Kind::Ghost, "Load apps from phone").small().enabled(enabled).show(ui)
                     .on_hover_text("Load installed app/game package names from your connected phone")
                     .clicked()
                 {
@@ -602,7 +549,7 @@ impl MirrorApp {
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(
-                                "Click any '+ Add Step' button above, or click 'Record' and use a mirrored phone window.",
+                                "Add a step above, or click Record and use a mirrored phone window.",
                             )
                             .size(12.0)
                             .color(theme::cur().faint),
@@ -613,7 +560,7 @@ impl MirrorApp {
                     for (idx, step) in steps.iter_mut().enumerate() {
                         let is_active = active_step_idx == Some(idx);
                         let border = if is_active {
-                            egui::Color32::from_rgb(34, 197, 94)
+                            theme::cur().accent
                         } else {
                             theme::cur().border
                         };
@@ -655,31 +602,19 @@ impl MirrorApp {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui
-                                                .add_enabled(
-                                                    !self.auto_running,
-                                                    egui::Button::new("x").small(),
-                                                )
+                                            if Btn::new(Kind::Ghost, "✕").small().enabled(!self.auto_running).show(ui).on_hover_text("Remove step")
                                                 .clicked()
                                             {
                                                 remove_idx = Some(idx);
                                             }
                                             if idx + 1 < step_count
-                                                && ui
-                                                    .add_enabled(
-                                                        !self.auto_running,
-                                                        egui::Button::new("v").small(),
-                                                    )
+                                                && Btn::new(Kind::Ghost, "↓").small().enabled(!self.auto_running).show(ui).on_hover_text("Move down")
                                                     .clicked()
                                             {
                                                 move_down = Some(idx);
                                             }
                                             if idx > 0
-                                                && ui
-                                                    .add_enabled(
-                                                        !self.auto_running,
-                                                        egui::Button::new("^").small(),
-                                                    )
+                                                && Btn::new(Kind::Ghost, "↑").small().enabled(!self.auto_running).show(ui).on_hover_text("Move up")
                                                     .clicked()
                                             {
                                                 move_up = Some(idx);
@@ -706,7 +641,7 @@ impl MirrorApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                egui::RichText::new("Last Run Log")
+                                egui::RichText::new("Last run")
                                     .size(11.5)
                                     .strong()
                                     .color(theme::cur().text),
@@ -717,10 +652,10 @@ impl MirrorApp {
                                 } else {
                                     theme::cur().red
                                 };
-                                let tag = if entry.ok { "OK" } else { "WARN" };
+                                let tag = if entry.ok { "\u{2713}" } else { "!" };
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "[L{} S{}] [{tag}] {} — {}",
+                                        "{tag} round {} · step {} · {} · {}",
                                         entry.loop_index,
                                         entry.step_index + 1,
                                         entry.step_summary,

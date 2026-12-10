@@ -1,8 +1,9 @@
 use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_keyevent, broadcast_swipe_normalized,
-    broadcast_tap_normalized, broadcast_text, capture_screenshot, enable_wireless_adb, get_status,
-    launch_gui_detached, list_devices, load_config, open_screenshots_folder, set_device_alias,
-    start_all, start_mirror, stop_all, stop_mirror, MirrorOptions,
+    broadcast_tap_normalized, broadcast_text, capture_screenshot, enable_wireless_adb,
+    get_device_note, get_status, launch_gui_detached, list_devices, load_config,
+    open_screenshots_folder, set_device_alias, set_device_note, start_all, start_mirror, stop_all,
+    stop_mirror, tile_mirror_windows, MirrorOptions,
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
@@ -57,6 +58,20 @@ enum Commands {
         #[arg(long)]
         clear: bool,
     },
+
+    /// Read, set, or clear a local private note (e.g. PIN/label) for a device
+    Note {
+        /// Device serial
+        serial: String,
+        /// New note text (omit to print the current note)
+        text: Option<String>,
+        /// Clear the saved note
+        #[arg(long)]
+        clear: bool,
+    },
+
+    /// Neatly tile all active mirrored scrcpy windows side-by-side
+    Tile,
 
     /// Connect to a device over Wi-Fi ADB (e.g. 192.168.1.50:5555)
     Connect {
@@ -494,6 +509,56 @@ fn main() -> ExitCode {
                 Err(e) => print_err(cli.json, &e),
             }
         }
+
+        Commands::Note {
+            serial,
+            text,
+            clear,
+        } => {
+            if !clear && text.is_none() {
+                let current = get_device_note(&serial);
+                if cli.json {
+                    println!(
+                        "{}",
+                        json!({ "ok": true, "serial": serial, "note": current })
+                    );
+                } else if let Some(n) = current {
+                    println!("{n}");
+                } else {
+                    println!("No note saved for {serial}");
+                }
+                return ExitCode::SUCCESS;
+            }
+            let new_note = if clear { None } else { text.as_deref() };
+            match set_device_note(&serial, new_note) {
+                Ok(saved) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            json!({ "ok": true, "serial": serial, "has_note": saved.is_some() })
+                        );
+                    } else if saved.is_some() {
+                        println!("Saved note for {serial}");
+                    } else {
+                        println!("Cleared note for {serial}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => print_err(cli.json, &e),
+            }
+        }
+
+        Commands::Tile => match tile_mirror_windows() {
+            Ok(count) => {
+                if cli.json {
+                    println!("{}", json!({ "ok": true, "tiled": count }));
+                } else {
+                    println!("Tiled {count} mirrored window(s).");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => print_err(cli.json, &e),
+        },
 
         Commands::Connect { address } => match adb_connect(&address) {
             Ok(msg) => {

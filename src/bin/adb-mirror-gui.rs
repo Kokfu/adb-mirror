@@ -5,8 +5,8 @@ use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_keyevent, capture_screenshot,
     enable_wireless_adb, find_adb, find_scrcpy, forget_wifi_host,
     last_session_disconnected_unexpectedly, list_devices, load_config, open_screenshots_folder,
-    save_config, set_device_alias, start_all, start_mirror, stop_all, stop_mirror, DeviceInfo,
-    MirrorOptions, Transport,
+    save_config, set_device_alias, set_device_note, start_all, start_mirror, stop_all, stop_mirror,
+    tile_mirror_windows, DeviceInfo, MirrorOptions, Transport,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -80,7 +80,11 @@ struct MirrorApp {
     pair_code_input: String,
     editing_serial: Option<String>,
     editing_name: String,
+    editing_note_serial: Option<String>,
+    editing_note_text: String,
+    revealed_notes: HashSet<String>,
     show_settings: bool,
+    show_shortcuts: bool,
     last_poll: Instant,
     auto_mirrored_once: bool,
     adb_ready: bool,
@@ -332,7 +336,11 @@ impl MirrorApp {
             pair_code_input: String::new(),
             editing_serial: None,
             editing_name: String::new(),
+            editing_note_serial: None,
+            editing_note_text: String::new(),
+            revealed_notes: HashSet::new(),
             show_settings: false,
+            show_shortcuts: false,
             last_poll: Instant::now(),
             auto_mirrored_once: false,
             adb_ready: find_adb().is_some(),
@@ -560,6 +568,17 @@ impl eframe::App for MirrorApp {
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("?").size(12.0).strong())
+                                    .corner_radius(6.0),
+                            )
+                            .on_hover_text("Toggle quick scrcpy keyboard & mouse shortcuts")
+                            .clicked()
+                        {
+                            self.show_shortcuts = !self.show_shortcuts;
+                        }
+
                         let gear_label = if self.show_settings {
                             "Options ▲"
                         } else {
@@ -575,9 +594,24 @@ impl eframe::App for MirrorApp {
                             self.show_settings = !self.show_settings;
                         }
 
+                        if mirroring_count > 1
+                            && ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("Tile").size(12.0))
+                                        .corner_radius(6.0),
+                                )
+                                .on_hover_text("Arrange all mirrored phone windows neatly side-by-side")
+                                .clicked()
+                        {
+                            match tile_mirror_windows() {
+                                Ok(n) => self.set_toast(true, format!("Tiled {n} mirrored window(s)")),
+                                Err(e) => self.set_toast(false, e),
+                            }
+                        }
+
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Shots Folder").size(12.0))
+                                egui::Button::new(egui::RichText::new("Shots").size(12.0))
                                     .corner_radius(6.0),
                             )
                             .on_hover_text("Open Pictures\\ADB Mirror in File Explorer")
@@ -941,6 +975,36 @@ impl eframe::App for MirrorApp {
                     });
                 ui.add_space(8.0);
 
+                // Quick Shortcuts Cheatsheet Drawer
+                if self.show_shortcuts {
+                    egui::Frame::NONE
+                        .fill(egui::Color32::from_rgb(24, 28, 38))
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            egui::Color32::from_rgb(44, 52, 68),
+                        ))
+                        .corner_radius(8.0)
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new("Mirrored Window Shortcuts (scrcpy)")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Right-click = Back  ·  Middle-click = Home  ·  Alt+O = Phone screen off  ·  Alt+F = Fullscreen\nAlt+P = Power  ·  Alt+S = Recents  ·  Ctrl+V = Paste  ·  Drag & drop APK/file to install/transfer",
+                                )
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                            );
+                        });
+                    ui.add_space(8.0);
+                }
+
                 // Collapsible Settings Panel
                 if self.show_settings {
                     let mut changed = false;
@@ -1149,6 +1213,10 @@ impl eframe::App for MirrorApp {
                     let mut start_edit: Option<(String, String)> = None;
                     let mut commit_edit: Option<(String, String)> = None;
                     let mut cancel_edit = false;
+                    let mut start_note_edit: Option<(String, String)> = None;
+                    let mut commit_note_edit: Option<(String, String)> = None;
+                    let mut cancel_note_edit = false;
+                    let mut copy_note_val: Option<(String, String)> = None;
                     let mut sync_membership_changed = false;
 
                     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1311,6 +1379,97 @@ impl eframe::App for MirrorApp {
                                                     .color(egui::Color32::from_rgb(251, 191, 36)),
                                                 );
                                             }
+
+                                            // Per-device masked Note / PIN row
+                                            ui.add_space(4.0);
+                                            let is_editing_note = self.editing_note_serial.as_deref()
+                                                == Some(dev.serial.as_str());
+                                            let saved_note =
+                                                self.options.device_notes.get(&dev.serial).cloned();
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new("Note:")
+                                                        .size(11.0)
+                                                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                                if is_editing_note {
+                                                    let resp = ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut self.editing_note_text,
+                                                        )
+                                                        .hint_text("PIN, password, or label...")
+                                                        .desired_width(150.0),
+                                                    );
+                                                    let enter = resp.lost_focus()
+                                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                                    let esc = ui
+                                                        .input(|i| i.key_pressed(egui::Key::Escape));
+                                                    if ui.small_button("Save").clicked() || enter {
+                                                        commit_note_edit = Some((
+                                                            dev.serial.clone(),
+                                                            self.editing_note_text.clone(),
+                                                        ));
+                                                    }
+                                                    if ui.small_button("Cancel").clicked() || esc {
+                                                        cancel_note_edit = true;
+                                                    }
+                                                } else if let Some(ref note_val) = saved_note {
+                                                    let revealed =
+                                                        self.revealed_notes.contains(&dev.serial);
+                                                    let display_str = if revealed {
+                                                        note_val.clone()
+                                                    } else {
+                                                        "*".repeat(note_val.chars().count().clamp(4, 12))
+                                                    };
+                                                    ui.label(
+                                                        egui::RichText::new(display_str)
+                                                            .monospace()
+                                                            .size(11.0)
+                                                            .color(egui::Color32::from_rgb(226, 232, 240)),
+                                                    );
+                                                    let eye_lbl = if revealed { "Hide" } else { "Show" };
+                                                    if ui.small_button(eye_lbl).clicked() {
+                                                        if revealed {
+                                                            self.revealed_notes.remove(&dev.serial);
+                                                        } else {
+                                                            self.revealed_notes
+                                                                .insert(dev.serial.clone());
+                                                        }
+                                                    }
+                                                    if ui
+                                                        .small_button("Copy")
+                                                        .on_hover_text("Copy note to clipboard")
+                                                        .clicked()
+                                                    {
+                                                        copy_note_val = Some((
+                                                            dev.display_name(),
+                                                            note_val.clone(),
+                                                        ));
+                                                    }
+                                                    if ui.small_button("Edit").clicked() {
+                                                        start_note_edit = Some((
+                                                            dev.serial.clone(),
+                                                            note_val.clone(),
+                                                        ));
+                                                    }
+                                                } else if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("+ Add note / PIN")
+                                                                .size(10.5)
+                                                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                        )
+                                                        .corner_radius(4.0),
+                                                    )
+                                                    .on_hover_text(
+                                                        "Store a local note or lockscreen PIN (masked by default, saved locally only)",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    start_note_edit =
+                                                        Some((dev.serial.clone(), String::new()));
+                                                }
+                                            });
                                         });
 
                                         // Right: action buttons
@@ -1402,8 +1561,8 @@ impl eframe::App for MirrorApp {
                                                                 ),
                                                             );
                                                         }
-                                                    } else if dev.transport == Transport::Wifi {
-                                                        if ui
+                                                    } else if dev.transport == Transport::Wifi
+                                                        && ui
                                                             .add(
                                                                 egui::Button::new(
                                                                     egui::RichText::new("Drop")
@@ -1416,13 +1575,12 @@ impl eframe::App for MirrorApp {
                                                                 "Disconnect this Wi-Fi ADB device",
                                                             )
                                                             .clicked()
-                                                        {
-                                                            pending_cmd = Some(
-                                                                WorkerCmd::Disconnect(
-                                                                    dev.serial.clone(),
-                                                                ),
-                                                            );
-                                                        }
+                                                    {
+                                                        pending_cmd = Some(
+                                                            WorkerCmd::Disconnect(
+                                                                dev.serial.clone(),
+                                                            ),
+                                                        );
                                                     }
                                                 }
                                             },
@@ -1471,6 +1629,43 @@ impl eframe::App for MirrorApp {
                     }
                     if cancel_edit {
                         self.editing_serial = None;
+                    }
+                    if let Some((serial, initial)) = start_note_edit {
+                        self.editing_note_serial = Some(serial);
+                        self.editing_note_text = initial;
+                    }
+                    if let Some((serial, new_note)) = commit_note_edit {
+                        self.editing_note_serial = None;
+                        match set_device_note(&serial, Some(&new_note)) {
+                            Ok(saved) => {
+                                match &saved {
+                                    Some(n) => {
+                                        self.options
+                                            .device_notes
+                                            .insert(serial.clone(), n.clone());
+                                        self.set_toast(true, format!("Saved local note for {serial}"));
+                                    }
+                                    None => {
+                                        self.options.device_notes.remove(&serial);
+                                        self.revealed_notes.remove(&serial);
+                                        self.set_toast(true, format!("Cleared note for {serial}"));
+                                    }
+                                }
+                                if let Some(d) =
+                                    self.devices.iter_mut().find(|d| d.serial == serial)
+                                {
+                                    d.has_note = saved.is_some();
+                                }
+                            }
+                            Err(e) => self.set_toast(false, e),
+                        }
+                    }
+                    if cancel_note_edit {
+                        self.editing_note_serial = None;
+                    }
+                    if let Some((name, val)) = copy_note_val {
+                        ctx.copy_text(val);
+                        self.set_toast(true, format!("Copied note for {name} to clipboard"));
                     }
                     if let Some(cmd) = pending_cmd {
                         self.send(cmd);

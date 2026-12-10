@@ -24,7 +24,9 @@
 | **`Mirror All`** | Starts concurrent `scrcpy` windows for every online device not already mirrored, staggered so windows don't overlap. |
 | **`Stop All`** | Cleanly closes all active `scrcpy` mirror windows started by `adb-mirror`. |
 | **`Refresh`** | Forces an immediate `adb devices -l` refresh (also runs automatically every 2s). |
-| **`Shots Folder`** | Opens your saved screenshots directory (`%USERPROFILE%\Pictures\ADB Mirror\`) directly in File Explorer. |
+| **`Shots`** | Opens your saved screenshots directory (`%USERPROFILE%\Pictures\ADB Mirror\`) directly in File Explorer. |
+| **`Tile`** | *(Shown when 2+ devices are mirrored)* Snaps all active `scrcpy` windows neatly side-by-side. |
+| **`?`** | Toggles an inline `scrcpy` keyboard & mouse shortcuts cheatsheet. |
 | **`Options ▼`** | Expands saved mirror settings (persisted automatically to `%LOCALAPPDATA%\adb-mirror\config.json`). |
 
 ### Device Card Controls
@@ -32,6 +34,7 @@
 | :--- | :--- |
 | **Checkbox (left)** | Includes/excludes this device in **Sync Control** and the quick broadcast buttons (`Back`, `Home`, `Recents`, `Wake`). All devices are checked by default. |
 | **`Rename`** | Edit a custom nickname for the phone (e.g. `Test Phone 1`). Press **Enter** to save (empty name resets to the device model). Used on the card, in `scrcpy` window titles, and in CLI JSON output. |
+| **`Note` (`+ Add note / PIN`)** | Store a private local note (e.g. lockscreen PIN/password or test account label) beside each device. Masked (`******`) by default with 1-click **`Show`/`Hide`**, **`Copy`**, and **`Edit`**. Stored strictly locally in `%LOCALAPPDATA%\adb-mirror\config.json`. |
 | **`Mirror` / `Stop`** | Starts or stops mirroring for that device. Active mirrors display a green **`MIRRORING`** badge and PID. |
 | **`Shot`** | Captures an instant PNG screenshot to `%USERPROFILE%\Pictures\ADB Mirror\`. Click **`Shots Folder`** in the header to view them. |
 | **`Wi-Fi`** | *(USB devices)* Enables `adb tcpip 5555`, detects the phone's Wi-Fi IP, connects wirelessly, and copies your custom nickname to the Wi-Fi entry so you can unplug USB. |
@@ -124,9 +127,10 @@ adb-mirror start K7ENW19708002130 --always-on-top --keyboard-uhid --max-size 128
 adb-mirror stop K7ENW19708002130 --json
 adb-mirror stop --all --json
 
-# Rename a device (or --clear to reset)
+# Rename a device or save a private local note (PIN/label)
 adb-mirror rename K7ENW19708002130 "Huawei Test 1" --json
-adb-mirror rename K7ENW19708002130 --clear --json
+adb-mirror note K7ENW19708002130 "PIN: 123456" --json
+adb-mirror tile --json
 
 # Wireless ADB helpers
 adb-mirror wireless K7ENW19708002130 --port 5555 --json

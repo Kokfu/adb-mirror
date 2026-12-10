@@ -40,6 +40,7 @@ pub struct DeviceInfo {
     pub state: String,
     pub online: bool,
     pub alias: Option<String>,
+    pub has_note: bool,
     pub model: Option<String>,
     pub product: Option<String>,
     pub device_name: Option<String>,
@@ -92,6 +93,8 @@ pub struct MirrorOptions {
     #[serde(default)]
     pub device_aliases: HashMap<String, String>,
     #[serde(default)]
+    pub device_notes: HashMap<String, String>,
+    #[serde(default)]
     pub saved_wifi_hosts: Vec<String>,
     #[serde(default)]
     pub extra_args: Vec<String>,
@@ -113,6 +116,7 @@ impl Default for MirrorOptions {
             wifi_optimize: true,
             auto_reconnect: true,
             device_aliases: HashMap::new(),
+            device_notes: HashMap::new(),
             saved_wifi_hosts: Vec::new(),
             extra_args: Vec::new(),
         }
@@ -249,6 +253,27 @@ pub fn set_device_alias(serial: &str, alias: Option<&str>) -> Result<Option<Stri
     }
     save_config(&cfg)?;
     Ok(cleaned)
+}
+
+pub fn set_device_note(serial: &str, note: Option<&str>) -> Result<Option<String>, String> {
+    let mut cfg = load_config();
+    let cleaned = note
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match &cleaned {
+        Some(text) => {
+            cfg.device_notes.insert(serial.to_string(), text.clone());
+        }
+        None => {
+            cfg.device_notes.remove(serial);
+        }
+    }
+    save_config(&cfg)?;
+    Ok(cleaned)
+}
+
+pub fn get_device_note(serial: &str) -> Option<String> {
+    load_config().device_notes.get(serial).cloned()
 }
 
 pub fn remember_wifi_host(addr: &str) {
@@ -606,7 +631,9 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
     }
 
     let sessions = load_sessions_pruned().sessions;
-    let aliases = load_config().device_aliases;
+    let cfg = load_config();
+    let aliases = cfg.device_aliases;
+    let notes = cfg.device_notes;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut devices = Vec::new();
 
@@ -646,12 +673,17 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
         let mirror_pid = sessions.get(&serial).map(|s| s.pid);
         let transport = infer_transport(&serial);
         let alias = aliases.get(&serial).cloned();
+        let has_note = notes
+            .get(&serial)
+            .map(|n| !n.trim().is_empty())
+            .unwrap_or(false);
 
         devices.push(DeviceInfo {
             serial,
             state,
             online,
             alias,
+            has_note,
             model,
             product,
             device_name,
@@ -1172,12 +1204,20 @@ pub fn enable_wireless_adb(serial: &str, port: u16) -> Result<String, String> {
     let target = format!("{ip}:{port}");
     adb_connect(&target)?;
 
-    // Copy any custom alias from the USB serial to the new Wi-Fi target if not already aliased
+    // Copy any custom alias & note from the USB serial to the new Wi-Fi target if not already set
     let mut cfg = load_config();
+    let mut cfg_changed = false;
     if let Some(usb_alias) = cfg.device_aliases.get(serial).cloned() {
         cfg.device_aliases
             .entry(target.clone())
             .or_insert(usb_alias);
+        cfg_changed = true;
+    }
+    if let Some(usb_note) = cfg.device_notes.get(serial).cloned() {
+        cfg.device_notes.entry(target.clone()).or_insert(usb_note);
+        cfg_changed = true;
+    }
+    if cfg_changed {
         let _ = save_config(&cfg);
     }
 
@@ -1375,4 +1415,140 @@ pub fn launch_gui_detached() -> Result<(), String> {
     cmd.spawn()
         .map_err(|e| format!("Failed to launch GUI: {e}"))?;
     Ok(())
+}
+
+/// Neatly tiles all active mirrored `scrcpy` windows side-by-side on screen.
+#[cfg(windows)]
+pub fn tile_mirror_windows() -> Result<usize, String> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    let sessions = active_sessions();
+    if sessions.is_empty() {
+        return Ok(0);
+    }
+
+    let pids: Vec<u32> = sessions.iter().map(|s| s.pid).collect();
+    let mut found: Vec<(u32, HWND, i32)> = Vec::new();
+
+    struct Ctx<'a> {
+        pids: &'a [u32],
+        found: &'a mut Vec<(u32, HWND, i32)>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx<'_>);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if ctx.pids.contains(&pid) && !ctx.found.iter().any(|(p, _, _)| *p == pid) {
+            let mut rect: RECT = std::mem::zeroed();
+            let width = if GetWindowRect(hwnd, &mut rect) != 0 {
+                (rect.right - rect.left).max(260)
+            } else {
+                340
+            };
+            ctx.found.push((pid, hwnd, width));
+        }
+        1
+    }
+
+    let mut ctx = Ctx {
+        pids: &pids,
+        found: &mut found,
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), (&mut ctx as *mut Ctx<'_>) as LPARAM);
+    }
+
+    // Preserve session start order so tiling is deterministic
+    found.sort_by_key(|(pid, _, _)| pids.iter().position(|p| p == pid).unwrap_or(usize::MAX));
+
+    let mut x = 36i32;
+    let y = 36i32;
+    let gap = 14i32;
+    let count = found.len();
+
+    for (_, hwnd, width) in found {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        x += width + gap;
+    }
+
+    Ok(count)
+}
+
+#[cfg(not(windows))]
+pub fn tile_mirror_windows() -> Result<usize, String> {
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_wm_size() {
+        assert_eq!(parse_wm_size("Physical size: 1080x2340\n"), Some((1080, 2340)));
+        assert_eq!(
+            parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600\n"),
+            Some((720, 1600))
+        );
+        assert_eq!(parse_wm_size("invalid output"), None);
+    }
+
+    #[test]
+    fn test_map_normalized_coords() {
+        assert_eq!(map_normalized_coords(1080, 2400, 0.5, 0.5, false), (540, 1200));
+        assert_eq!(map_normalized_coords(1080, 2400, 0.5, 0.5, true), (1200, 540));
+        assert_eq!(map_normalized_coords(720, 1612, 0.0, 0.0, false), (0, 0));
+        assert_eq!(map_normalized_coords(720, 1612, 1.5, 1.5, false), (719, 1611));
+    }
+
+    #[test]
+    fn test_escape_adb_input_text() {
+        assert_eq!(escape_adb_input_text("hello world"), "hello%sworld");
+        assert_eq!(escape_adb_input_text("a&b;c"), "a\\&b\\;c");
+    }
+
+    #[test]
+    fn test_infer_transport() {
+        assert_eq!(infer_transport("K7ENW19708002130"), Transport::Usb);
+        assert_eq!(infer_transport("192.168.68.128:5555"), Transport::Wifi);
+        assert_eq!(infer_transport("emulator-5554"), Transport::Emulator);
+    }
+
+    #[test]
+    fn test_allocate_port_range_avoids_used() {
+        let mut store = SessionStore::default();
+        let (p1, _) = allocate_port_range(&store, "192.168.68.128:5555");
+        store.sessions.insert(
+            "192.168.68.128:5555".to_string(),
+            MirrorSession {
+                serial: "192.168.68.128:5555".to_string(),
+                model: None,
+                pid: 99999,
+                port: p1,
+                started_at_unix: 0,
+                window_title: String::new(),
+                log_path: String::new(),
+            },
+        );
+        let (p2, _) = allocate_port_range(&store, "192.168.68.128:5555");
+        assert_ne!(p1, p2);
+    }
 }

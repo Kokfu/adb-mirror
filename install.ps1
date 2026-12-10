@@ -6,12 +6,17 @@ $InstallDir = Join-Path $env:LOCALAPPDATA "adb-mirror"
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-$CliSrc = Join-Path $ReleaseDir "adb-mirror.exe"
-$GuiSrc = Join-Path $ReleaseDir "adb-mirror-gui.exe"
-
-if (-not (Test-Path $CliSrc) -or -not (Test-Path $GuiSrc)) {
-    throw "Release binaries not found in $ReleaseDir. Run 'cargo build --release' first."
+# Support both installing from a cloned Cargo build (target\release\) AND a downloaded GitHub Release zip
+if ((Test-Path (Join-Path $ReleaseDir "adb-mirror.exe")) -and (Test-Path (Join-Path $ReleaseDir "adb-mirror-gui.exe"))) {
+    $BinDir = $ReleaseDir
+} elseif ((Test-Path (Join-Path $ProjectDir "adb-mirror.exe")) -and (Test-Path (Join-Path $ProjectDir "adb-mirror-gui.exe"))) {
+    $BinDir = $ProjectDir
+} else {
+    throw "Binaries not found in $ReleaseDir or $ProjectDir. Run 'cargo build --release' or extract the Release zip first."
 }
+
+$CliSrc = Join-Path $BinDir "adb-mirror.exe"
+$GuiSrc = Join-Path $BinDir "adb-mirror-gui.exe"
 
 Copy-Item $CliSrc (Join-Path $InstallDir "adb-mirror.exe") -Force
 Copy-Item $GuiSrc (Join-Path $InstallDir "adb-mirror-gui.exe") -Force

@@ -1,6 +1,7 @@
 //! Automations screen: routine list, step builder, macro recorder, run log.
 
 use super::*;
+use crate::theme;
 impl MirrorApp {
     pub(super) fn render_automations_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let is_recording = self.sync_ctrl.is_recording();
@@ -28,7 +29,7 @@ impl MirrorApp {
             ui.label(
                 egui::RichText::new("Routine:")
                     .size(12.0)
-                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                    .color(theme::cur().faint),
             );
             let current_name = self.automations[self.selected_auto_idx].name.clone();
             egui::ComboBox::from_id_salt("automation_picker")
@@ -46,7 +47,10 @@ impl MirrorApp {
                 });
 
             if ui
-                .add_enabled(!self.auto_running, egui::Button::new("+ New").corner_radius(5.0))
+                .add_enabled(
+                    !self.auto_running,
+                    egui::Button::new("+ New").corner_radius(5.0),
+                )
                 .clicked()
             {
                 let n = self.automations.len() + 1;
@@ -86,7 +90,9 @@ impl MirrorApp {
                 .on_hover_text("Copy this automation as shareable JSON to clipboard")
                 .clicked()
             {
-                if let Ok(json) = serde_json::to_string_pretty(&self.automations[self.selected_auto_idx]) {
+                if let Ok(json) =
+                    serde_json::to_string_pretty(&self.automations[self.selected_auto_idx])
+                {
                     ctx.copy_text(json);
                     self.set_toast(true, "Copied automation JSON to clipboard");
                 }
@@ -107,11 +113,8 @@ impl MirrorApp {
                 && ui
                     .add_enabled(
                         !self.auto_running,
-                        egui::Button::new(
-                            egui::RichText::new("Delete")
-                                .color(egui::Color32::from_rgb(252, 165, 165)),
-                        )
-                        .corner_radius(5.0),
+                        egui::Button::new(egui::RichText::new("Delete").color(theme::cur().red))
+                            .corner_radius(5.0),
                     )
                     .clicked()
             {
@@ -127,7 +130,7 @@ impl MirrorApp {
 
         if self.show_import_box {
             egui::Frame::NONE
-                .fill(egui::Color32::from_rgb(20, 24, 34))
+                .fill(theme::cur().card)
                 .stroke(egui::Stroke::new(
                     1.0_f32,
                     egui::Color32::from_rgb(56, 189, 248),
@@ -174,7 +177,7 @@ impl MirrorApp {
         let mut want_toggle_record = false;
 
         egui::Frame::NONE
-            .fill(egui::Color32::from_rgb(24, 28, 38))
+            .fill(theme::cur().card)
             .stroke(egui::Stroke::new(
                 1.0_f32,
                 if is_recording {
@@ -182,7 +185,7 @@ impl MirrorApp {
                 } else if self.auto_running {
                     egui::Color32::from_rgb(16, 185, 129)
                 } else {
-                    egui::Color32::from_rgb(48, 58, 78)
+                    theme::cur().border
                 },
             ))
             .corner_radius(9.0)
@@ -330,7 +333,7 @@ impl MirrorApp {
                             "RECORDING LIVE — Interact with any mirrored phone window (tap, swipe, scroll, right-click Back, middle-click Home, type). Steps appear below automatically!",
                         )
                         .size(11.0)
-                        .color(egui::Color32::from_rgb(252, 165, 165)),
+                        .color(theme::cur().red),
                     );
                 } else if let Some((loop_i, step_i, ref summary)) = self.auto_active_step {
                     ui.add_space(5.0);
@@ -341,7 +344,7 @@ impl MirrorApp {
                             step_i + 1
                         ))
                         .size(11.5)
-                        .color(egui::Color32::from_rgb(134, 239, 172)),
+                        .color(theme::cur().accent),
                     );
                 }
             });
@@ -384,11 +387,8 @@ impl MirrorApp {
             .collect();
 
         egui::Frame::NONE
-            .fill(egui::Color32::from_rgb(20, 24, 34))
-            .stroke(egui::Stroke::new(
-                1.0_f32,
-                egui::Color32::from_rgb(40, 48, 66),
-            ))
+            .fill(theme::cur().card)
+            .stroke(egui::Stroke::new(1.0_f32, theme::cur().border))
             .corner_radius(7.0)
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
@@ -398,13 +398,13 @@ impl MirrorApp {
                         egui::RichText::new("Run On:")
                             .size(11.5)
                             .strong()
-                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                            .color(theme::cur().faint),
                     );
                     if online_devices.is_empty() {
                         ui.label(
                             egui::RichText::new("No online devices connected")
                                 .size(11.0)
-                                .color(egui::Color32::from_rgb(100, 116, 139)),
+                                .color(theme::cur().faint),
                         );
                     } else {
                         let auto = &mut self.automations[self.selected_auto_idx];
@@ -454,7 +454,7 @@ impl MirrorApp {
                 egui::RichText::new("Add Step:")
                     .size(11.5)
                     .strong()
-                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                    .color(theme::cur().faint),
             );
             let mut add_step: Option<AutomationStep> = None;
             let enabled = !self.auto_running;
@@ -558,7 +558,7 @@ impl MirrorApp {
                         egui::Button::new(
                             egui::RichText::new("Load Apps")
                                 .size(11.0)
-                                .color(egui::Color32::from_rgb(147, 197, 253)),
+                                .color(theme::cur().sky),
                         )
                         .corner_radius(5.0),
                     )
@@ -597,7 +597,7 @@ impl MirrorApp {
                             egui::RichText::new("No steps yet")
                                 .size(15.0)
                                 .strong()
-                                .color(egui::Color32::from_rgb(203, 213, 225)),
+                                .color(theme::cur().text),
                         );
                         ui.add_space(4.0);
                         ui.label(
@@ -605,7 +605,7 @@ impl MirrorApp {
                                 "Click any '+ Add Step' button above, or click 'Record' and use a mirrored phone window.",
                             )
                             .size(12.0)
-                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                            .color(theme::cur().faint),
                         );
                     });
                 } else {
@@ -615,12 +615,12 @@ impl MirrorApp {
                         let border = if is_active {
                             egui::Color32::from_rgb(34, 197, 94)
                         } else {
-                            egui::Color32::from_rgb(44, 52, 68)
+                            theme::cur().border
                         };
                         let bg = if is_active {
-                            egui::Color32::from_rgb(18, 42, 36)
+                            theme::cur().accent_tint
                         } else {
-                            egui::Color32::from_rgb(24, 28, 38)
+                            theme::cur().card
                         };
 
                         egui::Frame::NONE
@@ -635,7 +635,7 @@ impl MirrorApp {
                                         egui::RichText::new(format!("{}.", idx + 1))
                                             .strong()
                                             .size(12.0)
-                                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                                            .color(theme::cur().faint),
                                     );
                                     badge(
                                         ui,
@@ -696,10 +696,10 @@ impl MirrorApp {
                 if !self.auto_run_logs.is_empty() {
                     ui.add_space(8.0);
                     egui::Frame::NONE
-                        .fill(egui::Color32::from_rgb(18, 22, 30))
+                        .fill(theme::cur().card)
                         .stroke(egui::Stroke::new(
                             1.0_f32,
-                            egui::Color32::from_rgb(38, 46, 62),
+                            theme::cur().border,
                         ))
                         .corner_radius(7.0)
                         .inner_margin(8.0)
@@ -709,13 +709,13 @@ impl MirrorApp {
                                 egui::RichText::new("Last Run Log")
                                     .size(11.5)
                                     .strong()
-                                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                                    .color(theme::cur().text),
                             );
                             for entry in self.auto_run_logs.iter().rev().take(8).rev() {
                                 let color = if entry.ok {
-                                    egui::Color32::from_rgb(134, 239, 172)
+                                    theme::cur().accent
                                 } else {
-                                    egui::Color32::from_rgb(252, 165, 165)
+                                    theme::cur().red
                                 };
                                 let tag = if entry.ok { "OK" } else { "WARN" };
                                 ui.label(
@@ -736,7 +736,10 @@ impl MirrorApp {
 
         if let Some(step_idx) = detect_app_for_step {
             if targets.is_empty() {
-                self.set_toast(false, "Connect and unlock a phone with the app/game open first.");
+                self.set_toast(
+                    false,
+                    "Connect and unlock a phone with the app/game open first.",
+                );
             } else {
                 self.send(WorkerCmd::DetectOpenApp {
                     serials: targets,
@@ -853,7 +856,7 @@ fn render_step_editor(
                     egui::Button::new(
                         egui::RichText::new("Use Open App")
                             .size(10.5)
-                            .color(egui::Color32::from_rgb(134, 239, 172)),
+                            .color(theme::cur().accent),
                     )
                     .corner_radius(4.0),
                 )
@@ -936,7 +939,12 @@ fn render_step_editor(
             let mut y_pct = *ny * 100.0;
             ui.label(egui::RichText::new("X:").size(11.0));
             if ui
-                .add(egui::DragValue::new(&mut x_pct).range(0.0..=100.0).suffix("%").speed(0.5))
+                .add(
+                    egui::DragValue::new(&mut x_pct)
+                        .range(0.0..=100.0)
+                        .suffix("%")
+                        .speed(0.5),
+                )
                 .changed()
             {
                 *nx = (x_pct / 100.0).clamp(0.0, 1.0);
@@ -944,7 +952,12 @@ fn render_step_editor(
             }
             ui.label(egui::RichText::new("Y:").size(11.0));
             if ui
-                .add(egui::DragValue::new(&mut y_pct).range(0.0..=100.0).suffix("%").speed(0.5))
+                .add(
+                    egui::DragValue::new(&mut y_pct)
+                        .range(0.0..=100.0)
+                        .suffix("%")
+                        .speed(0.5),
+                )
                 .changed()
             {
                 *ny = (y_pct / 100.0).clamp(0.0, 1.0);
@@ -1001,9 +1014,7 @@ fn render_step_editor(
                         "VOLUME_DOWN",
                         "SLEEP",
                     ] {
-                        changed |= ui
-                            .selectable_value(keycode, k.to_string(), k)
-                            .changed();
+                        changed |= ui.selectable_value(keycode, k.to_string(), k).changed();
                     }
                 });
         }
@@ -1026,7 +1037,7 @@ fn render_step_editor(
             ui.label(
                 egui::RichText::new("Saves PNG of each checked phone to Pictures\\ADB Mirror")
                     .size(11.0)
-                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                    .color(theme::cur().faint),
             );
         }
     }

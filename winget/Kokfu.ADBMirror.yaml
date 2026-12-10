@@ -1,5 +1,5 @@
-# WinGet Community Repository Manifest Template for ADB Mirror
-# Submit via: https://github.com/microsoft/winget-pkgs (after replacing InstallerSha256 from Release zip)
+# DEPRECATED: ADB Mirror is now MirrorPilot (Kokfu.MirrorPilot, see winget/manifests/).
+# Kept as the record of the last ADB Mirror package (v0.7.0); do not submit new versions here.
 PackageIdentifier: Kokfu.ADBMirror
 PackageVersion: 0.7.0
 PackageLocale: en-US

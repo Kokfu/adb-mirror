@@ -1,124 +1,163 @@
+# MirrorPilot installer (per user, no admin rights needed).
+#
+#   powershell -ExecutionPolicy Bypass -File install.ps1
+#
+# Installs the programs to %LOCALAPPDATA%\Programs\MirrorPilot, adds Start menu and Desktop
+# shortcuts, puts the folder on your user PATH and registers an entry in
+# Settings > Apps so you can uninstall it like any other app.
+#
+# Your data is NOT touched: settings, device names, saved PINs, automations and the agent
+# log stay where ADB Mirror kept them (%LOCALAPPDATA%\adb-mirror).
+#
+# Upgrading from ADB Mirror 0.7 or earlier: the old installer copied adb-mirror.exe and
+# adb-mirror-gui.exe into that data folder. Those two program files (and the old icon file,
+# "ADB Mirror" shortcuts and PATH entry) are replaced by the new install; nothing else in the
+# folder is changed. The `adb-mirror` and `adb-mirror-gui` commands keep working: they are
+# installed next to MirrorPilot and start it with the same arguments.
+[CmdletBinding()]
+param(
+    [string] $InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\MirrorPilot"),
+    [switch] $NoDesktopShortcut,
+    # Leaves files from an ADB Mirror 0.7 install in place.
+    [switch] $KeepLegacyProgramFiles,
+    # For testing and packaging: where the old install, shortcuts and Start menu live.
+    [string] $LegacyDir = (Join-Path $env:LOCALAPPDATA "adb-mirror"),
+    [string] $DesktopDir = [Environment]::GetFolderPath("Desktop"),
+    [string] $StartMenuDir = (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"),
+    [switch] $NoPathUpdate,
+    [switch] $NoUninstallEntry
+)
+
 $ErrorActionPreference = "Stop"
 
-$ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ReleaseDir = Join-Path $ProjectDir "target\release"
-$InstallDir = Join-Path $env:LOCALAPPDATA "adb-mirror"
+$Programs = @("mirrorpilot.exe", "mirrorpilot-gui.exe", "adb-mirror.exe", "adb-mirror-gui.exe")
+$LegacyProgramFiles = @("adb-mirror.exe", "adb-mirror-gui.exe", "adb-mirror.ico")
+$UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MirrorPilot"
 
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-
-# Support both installing from a cloned Cargo build (target\release\) AND a downloaded GitHub Release zip
-if ((Test-Path (Join-Path $ReleaseDir "adb-mirror.exe")) -and (Test-Path (Join-Path $ReleaseDir "adb-mirror-gui.exe"))) {
-    $BinDir = $ReleaseDir
-} elseif ((Test-Path (Join-Path $ProjectDir "adb-mirror.exe")) -and (Test-Path (Join-Path $ProjectDir "adb-mirror-gui.exe"))) {
-    $BinDir = $ProjectDir
-} else {
-    throw "Binaries not found in $ReleaseDir or $ProjectDir. Run 'cargo build --release' or extract the Release zip first."
+function Get-SourceDir {
+    foreach ($dir in @((Join-Path $PSScriptRoot "target\release"), $PSScriptRoot)) {
+        if (-not ($Programs | Where-Object { -not (Test-Path (Join-Path $dir $_)) })) { return $dir }
+    }
+    throw "MirrorPilot programs not found next to install.ps1 or in target\release. Extract the release zip, or run 'cargo build --release' first."
 }
 
-$CliSrc = Join-Path $BinDir "adb-mirror.exe"
-$GuiSrc = Join-Path $BinDir "adb-mirror-gui.exe"
+# Returns the user PATH with $Add appended (once) and every entry equal to one of $Remove dropped.
+function Update-PathString([string] $Path, [string] $Add, [string[]] $Remove) {
+    $norm = { param($p) $p.Trim().TrimEnd('\').ToLowerInvariant() }
+    $drop = @($Remove | Where-Object { $_ } | ForEach-Object { & $norm $_ })
+    $parts = @(($Path -split ';') | Where-Object { $_.Trim() -and ($drop -notcontains (& $norm $_)) })
+    if ($Add -and -not ($parts | Where-Object { (& $norm $_) -eq (& $norm $Add) })) { $parts += $Add }
+    return ($parts -join ';')
+}
 
-Copy-Item $CliSrc (Join-Path $InstallDir "adb-mirror.exe") -Force
-Copy-Item $GuiSrc (Join-Path $InstallDir "adb-mirror-gui.exe") -Force
-
-# Generate a crisp 32x32 32-bit BGRA .ico file for the Desktop & Start Menu shortcuts
-$IcoPath = Join-Path $InstallDir "adb-mirror.ico"
-$w = 32; $h = 32
-$ms = New-Object System.IO.MemoryStream
-$bw = New-Object System.IO.BinaryWriter($ms)
-
-# ICONDIR (6 bytes)
-$bw.Write([uint16]0)   # reserved
-$bw.Write([uint16]1)   # type: ICO
-$bw.Write([uint16]1)   # count: 1 image
-
-# Image size: BITMAPINFOHEADER(40) + XOR pixels(32*32*4 = 4096) + AND mask(32*4 = 128) = 4264
-$imgSize = 40 + ($w * $h * 4) + ($h * 4)
-# ICONDIRENTRY (16 bytes)
-$bw.Write([byte]$w)
-$bw.Write([byte]$h)
-$bw.Write([byte]0)     # color count
-$bw.Write([byte]0)     # reserved
-$bw.Write([uint16]1)   # planes
-$bw.Write([uint16]32)  # bpp
-$bw.Write([uint32]$imgSize)
-$bw.Write([uint32]22)  # offset = 6 + 16
-
-# BITMAPINFOHEADER (40 bytes)
-$bw.Write([uint32]40)
-$bw.Write([int32]$w)
-$bw.Write([int32]($h * 2)) # height * 2 for XOR + AND
-$bw.Write([uint16]1)
-$bw.Write([uint16]32)
-$bw.Write([uint32]0)       # BI_RGB
-$bw.Write([uint32]($w * $h * 4))
-$bw.Write([int32]0)
-$bw.Write([int32]0)
-$bw.Write([uint32]0)
-$bw.Write([uint32]0)
-
-# Bottom-up BGRA pixels
-for ($y = $h - 1; $y -ge 0; $y--) {
-    for ($x = 0; $x -lt $w; $x++) {
-        $inBody = ($x -ge 7 -and $x -le 24 -and $y -ge 2 -and $y -le 29)
-        $inScreen = ($x -ge 9 -and $x -le 22 -and $y -ge 5 -and $y -le 25)
-        $isHomeDot = ($x -ge 14 -and $x -le 17 -and $y -ge 27 -and $y -le 28)
-        if ($inScreen) {
-            $r = 16
-            $g = [Math]::Min(215, 140 + $y * 3)
-            $b = [Math]::Min(210, 120 + $x * 4)
-            $a = 255
-        } elseif ($isHomeDot) {
-            $r = 148; $g = 163; $b = 184; $a = 255
-        } elseif ($inBody) {
-            $r = 30; $g = 41; $b = 59; $a = 255
-        } else {
-            $r = 0; $g = 0; $b = 0; $a = 0
+function Test-ProgramRunning([string[]] $Dirs) {
+    foreach ($p in Get-Process -Name mirrorpilot, mirrorpilot-gui, adb-mirror, adb-mirror-gui -ErrorAction SilentlyContinue) {
+        $exe = $null
+        try { $exe = $p.Path } catch { }
+        if ($exe) {
+            foreach ($d in $Dirs) {
+                if ($exe.StartsWith($d.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+            }
         }
-        $bw.Write([byte]$b)
-        $bw.Write([byte]$g)
-        $bw.Write([byte]$r)
-        $bw.Write([byte]$a)
+    }
+    return $false
+}
+
+function Get-ShortcutTarget([string] $Lnk) {
+    $shell = New-Object -ComObject WScript.Shell
+    return $shell.CreateShortcut($Lnk).TargetPath
+}
+
+$SourceDir = Get-SourceDir
+$InstallDir = [IO.Path]::GetFullPath($InstallDir)
+$LegacyDir = [IO.Path]::GetFullPath($LegacyDir)
+if ($InstallDir.TrimEnd('\') -ieq $LegacyDir.TrimEnd('\')) {
+    throw "Install folder must not be the data folder ($LegacyDir)."
+}
+
+if (Test-ProgramRunning @($InstallDir, $LegacyDir)) {
+    throw "MirrorPilot (or ADB Mirror) is running. Close its window, and any 'mirrorpilot mcp' / 'adb-mirror mcp' session in your AI app, then run the installer again."
+}
+
+# 1. Program files.
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+foreach ($f in $Programs) {
+    Copy-Item (Join-Path $SourceDir $f) (Join-Path $InstallDir $f) -Force
+}
+$uninstallSrc = Join-Path $PSScriptRoot "uninstall.ps1"
+if (Test-Path $uninstallSrc) {
+    Copy-Item $uninstallSrc (Join-Path $InstallDir "uninstall.ps1") -Force
+}
+Write-Host "Installed MirrorPilot to: $InstallDir"
+
+# 2. Shortcuts (the icon is built into mirrorpilot-gui.exe).
+$Gui = Join-Path $InstallDir "mirrorpilot-gui.exe"
+$shell = New-Object -ComObject WScript.Shell
+$targets = @($StartMenuDir)
+if (-not $NoDesktopShortcut) { $targets += $DesktopDir }
+foreach ($dir in $targets) {
+    if (-not (Test-Path $dir)) { continue }
+    $lnk = Join-Path $dir "MirrorPilot.lnk"
+    $s = $shell.CreateShortcut($lnk)
+    $s.TargetPath = $Gui
+    $s.WorkingDirectory = $InstallDir
+    $s.IconLocation = "$Gui,0"
+    $s.Description = "MirrorPilot - Mirror. Control. Automate."
+    $s.Save()
+    Write-Host "Created shortcut: $lnk"
+}
+
+# 3. Retire the ADB Mirror 0.7 program files (never data) and its shortcuts.
+$removeFromPath = @()
+if (-not $KeepLegacyProgramFiles -and (Test-Path $LegacyDir)) {
+    foreach ($f in $LegacyProgramFiles) {
+        $p = Join-Path $LegacyDir $f
+        if (Test-Path $p -PathType Leaf) {
+            Remove-Item $p -Force
+            Write-Host "Removed old program file: $p"
+        }
+    }
+    foreach ($dir in @($DesktopDir, $StartMenuDir)) {
+        $lnk = Join-Path $dir "ADB Mirror.lnk"
+        if ((Test-Path $lnk) -and ((Get-ShortcutTarget $lnk) -like "$LegacyDir\*")) {
+            Remove-Item $lnk -Force
+            Write-Host "Removed old shortcut: $lnk"
+        }
+    }
+    # The data folder no longer holds programs, so it leaves PATH.
+    if (-not (Get-ChildItem $LegacyDir -Filter *.exe -File -ErrorAction SilentlyContinue)) {
+        $removeFromPath += $LegacyDir
     }
 }
 
-# AND mask (all zeros since alpha channel handles transparency)
-for ($i = 0; $i -lt ($h * 4); $i++) {
-    $bw.Write([byte]0)
-}
-$bw.Flush()
-[System.IO.File]::WriteAllBytes($IcoPath, $ms.ToArray())
-$bw.Dispose()
-$ms.Dispose()
-
-# Create Desktop and Start Menu shortcuts
-$WshShell = New-Object -ComObject WScript.Shell
-$DesktopDir = [Environment]::GetFolderPath("Desktop")
-$StartMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
-
-foreach ($TargetDir in @($DesktopDir, $StartMenuDir)) {
-    if (Test-Path $TargetDir) {
-        $LnkPath = Join-Path $TargetDir "ADB Mirror.lnk"
-        $Shortcut = $WshShell.CreateShortcut($LnkPath)
-        $Shortcut.TargetPath = Join-Path $InstallDir "adb-mirror-gui.exe"
-        $Shortcut.WorkingDirectory = $InstallDir
-        $Shortcut.IconLocation = "$IcoPath,0"
-        $Shortcut.Description = "ADB Mirror - Lightweight multi-device Android screen mirroring"
-        $Shortcut.Save()
-        Write-Host "Created shortcut: $LnkPath"
+# 4. User PATH: add the program folder, drop the old one.
+if (-not $NoPathUpdate) {
+    $old = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $old) { $old = "" }
+    $new = Update-PathString $old $InstallDir $removeFromPath
+    if ($new -ne $old) {
+        [Environment]::SetEnvironmentVariable("Path", $new, "User")
+        Write-Host "Updated your PATH (open a new terminal to use 'mirrorpilot')."
     }
 }
 
-# Add InstallDir to User PATH if not already present
-$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if (-not $UserPath) { $UserPath = "" }
-$Parts = $UserPath -split ";" | Where-Object { $_ -ne "" }
-if ($Parts -notcontains $InstallDir) {
-    $NewPath = ($Parts + $InstallDir) -join ";"
-    [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
-    Write-Host "Added to User PATH: $InstallDir"
-} else {
-    Write-Host "Already in User PATH: $InstallDir"
+# 5. Settings > Apps entry.
+if (-not $NoUninstallEntry) {
+    $version = ((& (Join-Path $InstallDir "mirrorpilot.exe") --version) -split ' ')[-1]
+    $sizeKb = [int](((Get-ChildItem $InstallDir -File | Measure-Object Length -Sum).Sum) / 1KB)
+    New-Item -Path $UninstallKey -Force | Out-Null
+    $values = @{
+        DisplayName     = "MirrorPilot"
+        DisplayVersion  = $version
+        Publisher       = "Kokfu"
+        InstallLocation = $InstallDir
+        DisplayIcon     = "$Gui,0"
+        UninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`""
+        URLInfoAbout    = "https://github.com/Kokfu/adb-mirror"
+    }
+    foreach ($k in $values.Keys) { Set-ItemProperty -Path $UninstallKey -Name $k -Value $values[$k] }
+    foreach ($k in "NoModify", "NoRepair") { Set-ItemProperty -Path $UninstallKey -Name $k -Value 1 -Type DWord }
+    Set-ItemProperty -Path $UninstallKey -Name EstimatedSize -Value $sizeKb -Type DWord
 }
 
-Write-Host "Installed binaries to: $InstallDir"
+Write-Host "Done. Start MirrorPilot from the Start menu, or run 'mirrorpilot' in a new terminal."

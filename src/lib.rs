@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod brand;
 pub mod automation;
 pub mod mcp;
@@ -709,8 +710,19 @@ pub fn find_adb() -> Option<PathBuf> {
     None
 }
 
-#[cfg(windows)]
 pub fn is_scrcpy_pid_alive(pid: u32) -> bool {
+    is_pid_alive_with_image(pid, "scrcpy")
+}
+
+/// True when `pid` is a running `adb-mirror` / `mirrorpilot` CLI (MCP server) process.
+pub fn is_mirror_cli_pid_alive(pid: u32) -> bool {
+    is_pid_alive_with_image(pid, "mirror")
+}
+
+/// Process is running and (when its image path can be read) the path contains `needle`,
+/// which guards against PID reuse.
+#[cfg(windows)]
+fn is_pid_alive_with_image(pid: u32, needle: &str) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW,
@@ -738,12 +750,12 @@ pub fn is_scrcpy_pid_alive(pid: u32) -> bool {
             return true;
         }
         let image = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
-        image.contains("scrcpy")
+        image.contains(needle)
     }
 }
 
 #[cfg(not(windows))]
-pub fn is_scrcpy_pid_alive(pid: u32) -> bool {
+fn is_pid_alive_with_image(pid: u32, _needle: &str) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 

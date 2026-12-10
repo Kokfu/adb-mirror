@@ -8,6 +8,7 @@
 //! check `is_agent_paused()` and return a structured `PAUSED_BY_HUMAN` response when the user
 //! has toggled Human Takeover in the ADB Mirror GUI.
 
+use crate::agents::{self, ActivityEntry, AgentPermissions, ToolClass};
 use crate::automation::{detect_foreground_app, load_automations, run_automation};
 use crate::{
     broadcast_click_text, broadcast_install_apk, broadcast_keyevent, broadcast_launch_app,
@@ -19,8 +20,38 @@ use crate::{
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+thread_local! {
+    /// Phones the current tool call may touch ("Only these phones"); `None` = any.
+    static SCOPE: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+/// AI app name from the MCP handshake (`clientInfo.name`).
+static CLIENT_NAME: Mutex<String> = Mutex::new(String::new());
+
+fn in_scope(serial: &str) -> bool {
+    SCOPE.with(|s| s.borrow().as_ref().is_none_or(|list| list.iter().any(|x| x == serial)))
+}
+
+fn check_scope(serials: &[String]) -> Result<(), String> {
+    match serials.iter().find(|s| !in_scope(s)) {
+        Some(s) => Err(format!(
+            "PHONE_NOT_ALLOWED: The user only lets AI agents use certain phones in MirrorPilot, and '{s}' isn't one of them."
+        )),
+        None => Ok(()),
+    }
+}
+
+fn online_in_scope() -> Result<Vec<String>, String> {
+    Ok(list_devices()?
+        .into_iter()
+        .filter(|d| d.online && in_scope(&d.serial))
+        .map(|d| d.serial)
+        .collect())
+}
 
 fn tool_definitions() -> Value {
     json!([
@@ -236,17 +267,7 @@ fn tool_definitions() -> Value {
 }
 
 fn is_mutating_tool(name: &str) -> bool {
-    !matches!(
-        name,
-        "list_devices"
-            | "get_status"
-            | "doctor"
-            | "get_ui_tree"
-            | "capture_screenshot"
-            | "current_app"
-            | "read_logcat"
-            | "list_automations"
-    )
+    agents::tool_class(name) != ToolClass::Read
 }
 
 fn extract_serials(args: &Value) -> Result<Vec<String>, String> {
@@ -257,19 +278,18 @@ fn extract_serials(args: &Value) -> Result<Vec<String>, String> {
             .filter(|s| !s.trim().is_empty())
             .collect();
         if !list.is_empty() {
+            check_scope(&list)?;
             return Ok(list);
         }
     }
     if let Some(single) = args.get("serial").and_then(|v| v.as_str()) {
         if !single.trim().is_empty() {
-            return Ok(vec![single.to_string()]);
+            let list = vec![single.to_string()];
+            check_scope(&list)?;
+            return Ok(list);
         }
     }
-    let online: Vec<String> = list_devices()?
-        .into_iter()
-        .filter(|d| d.online)
-        .map(|d| d.serial)
-        .collect();
+    let online = online_in_scope()?;
     if online.is_empty() {
         return Err("No online ADB devices found.".to_string());
     }
@@ -279,14 +299,11 @@ fn extract_serials(args: &Value) -> Result<Vec<String>, String> {
 fn resolve_single_serial(args: &Value) -> Result<String, String> {
     if let Some(s) = args.get("serial").and_then(|v| v.as_str()) {
         if !s.trim().is_empty() {
+            check_scope(&[s.to_string()])?;
             return Ok(s.to_string());
         }
     }
-    let online: Vec<String> = list_devices()?
-        .into_iter()
-        .filter(|d| d.online)
-        .map(|d| d.serial)
-        .collect();
+    let online = online_in_scope()?;
     match online.len() {
         1 => Ok(online[0].clone()),
         0 => Err("No online ADB devices found.".to_string()),
@@ -356,13 +373,39 @@ fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
                 .to_string(),
         );
     }
+    let (perms, _unreadable) = agents::load_permissions();
+    let class = agents::tool_class(name);
+    if !perms.allows(class) {
+        return Err(agents::refusal_for(class).unwrap_or("NOT_PERMITTED").to_string());
+    }
+    let scope = (!perms.only_serials.is_empty()).then(|| perms.only_serials.clone());
+    SCOPE.with(|s| *s.borrow_mut() = scope);
+    let result = call_tool_scoped(name, args, &perms);
+    SCOPE.with(|s| *s.borrow_mut() = None);
+    result
+}
 
+fn call_tool_scoped(
+    name: &str,
+    args: &Value,
+    perms: &AgentPermissions,
+) -> Result<ToolOutcome, String> {
+    let scoped = !perms.only_serials.is_empty();
     match name {
-        "list_devices" => Ok(ToolOutcome::json(json!({ "devices": list_devices()? }))),
-        "get_status" => Ok(ToolOutcome::json(json!({
-            "agent_paused": is_agent_paused(),
-            "status": get_status()?
-        }))),
+        "list_devices" => {
+            let mut devices = list_devices()?;
+            devices.retain(|d| in_scope(&d.serial));
+            Ok(ToolOutcome::json(json!({ "devices": devices })))
+        }
+        "get_status" => {
+            let mut status = get_status()?;
+            status.devices.retain(|d| in_scope(&d.serial));
+            status.sessions.retain(|s| in_scope(&s.serial));
+            Ok(ToolOutcome::json(json!({
+                "agent_paused": is_agent_paused(),
+                "status": status
+            })))
+        }
         "doctor" => Ok(ToolOutcome::json(json!(run_doctor()))),
         "get_ui_tree" => {
             let serial = resolve_single_serial(args)?;
@@ -423,8 +466,15 @@ fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
             let opts = load_config();
             let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some(serial) = args.get("serial").and_then(|v| v.as_str()) {
+                check_scope(&[serial.to_string()])?;
                 let res = start_mirror(serial, None, &opts, force)?;
                 Ok(ToolOutcome::json(json!(res)))
+            } else if scoped {
+                let mut res = Vec::new();
+                for serial in online_in_scope()? {
+                    res.push(start_mirror(&serial, None, &opts, force)?);
+                }
+                Ok(ToolOutcome::json(json!({ "results": res })))
             } else {
                 let res = start_all(&opts, force)?;
                 Ok(ToolOutcome::json(json!({ "results": res })))
@@ -432,7 +482,14 @@ fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
         }
         "stop_mirror" => {
             if let Some(serial) = args.get("serial").and_then(|v| v.as_str()) {
+                check_scope(&[serial.to_string()])?;
                 Ok(ToolOutcome::json(json!(stop_mirror(serial)?)))
+            } else if scoped {
+                let mut res = Vec::new();
+                for d in list_devices()?.into_iter().filter(|d| d.mirroring && in_scope(&d.serial)) {
+                    res.push(stop_mirror(&d.serial)?);
+                }
+                Ok(ToolOutcome::json(json!({ "results": res })))
             } else {
                 Ok(ToolOutcome::json(json!({ "results": stop_all()? })))
             }
@@ -569,21 +626,34 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
     }
 
     let result = match method {
-        "initialize" => json!({
+        "initialize" => {
+            let client = req
+                .pointer("/params/clientInfo/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            agents::register_client(&client);
+            if let Ok(mut c) = CLIENT_NAME.lock() {
+                *c = client;
+            }
+            json!({
             "protocolVersion": "2024-11-05",
             "capabilities": { "tools": {} },
             "serverInfo": {
                 "name": "adb-mirror",
                 "version": env!("CARGO_PKG_VERSION")
             }
-        }),
+            })
+        }
         "ping" => json!({}),
         "tools/list" => json!({ "tools": tool_definitions() }),
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or(json!({}));
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call_tool(tool_name, &args) {
+            let outcome = call_tool(tool_name, &args);
+            log_activity(tool_name, &args, &outcome);
+            match outcome {
                 Ok(outcome) => {
                     let mut content = vec![json!({
                         "type": "text",
@@ -629,13 +699,78 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
     }))
 }
 
+/// Short, non-sensitive summary of a call's target for the activity log. Typed text is
+/// never logged, only its length.
+fn activity_target(tool: &str, args: &Value) -> String {
+    let phones = if let Some(s) = args.get("serial").and_then(|v| v.as_str()) {
+        s.to_string()
+    } else if let Some(a) = args.get("serials").and_then(|v| v.as_array()) {
+        format!("{} phones", a.len())
+    } else {
+        String::new()
+    };
+    let detail = match tool {
+        "tap_text" => args.get("query").and_then(|v| v.as_str()).map(|q| format!("\u{201c}{q}\u{201d}")),
+        "type_text" => args
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(|t| format!("{} characters", t.chars().count())),
+        "press_key" => args.get("keycode").and_then(|v| v.as_str()).map(str::to_string),
+        "launch_app" => args.get("package").and_then(|v| v.as_str()).map(str::to_string),
+        "open_url" => args.get("url").and_then(|v| v.as_str()).map(str::to_string),
+        "scroll" => args.get("direction").and_then(|v| v.as_str()).map(str::to_string),
+        "run_automation" => args.get("name").and_then(|v| v.as_str()).map(str::to_string),
+        _ => None,
+    };
+    let mut parts: Vec<String> = detail.into_iter().collect();
+    if !phones.is_empty() {
+        parts.push(phones);
+    }
+    let mut out = parts.join(" \u{b7} ");
+    if out.chars().count() > 80 {
+        out = out.chars().take(79).collect::<String>() + "\u{2026}";
+    }
+    out
+}
+
+fn log_activity(tool: &str, args: &Value, outcome: &Result<ToolOutcome, String>) {
+    let client = CLIENT_NAME.lock().map(|c| c.clone()).unwrap_or_default();
+    if client == agents::TEST_CLIENT_NAME {
+        return;
+    }
+    let note = match outcome {
+        Ok(_) => String::new(),
+        Err(e) => match e.split_once(':') {
+            Some((code, _)) if code.chars().all(|c| c.is_ascii_uppercase() || c == '_') => {
+                code.to_string()
+            }
+            _ => "failed".to_string(),
+        },
+    };
+    agents::record_activity(&ActivityEntry {
+        t_ms: agents::now_ms(),
+        client,
+        tool: tool.to_string(),
+        target: activity_target(tool, args),
+        ok: outcome.is_ok(),
+        note,
+    });
+}
+
 pub fn run_stdio_server() -> Result<(), String> {
+    let result = run_stdio_loop();
+    agents::unregister_client();
+    result
+}
+
+fn run_stdio_loop() -> Result<(), String> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
     for line_res in stdin.lock().lines() {
         let line = line_res.map_err(|e| e.to_string())?;
-        let trimmed = line.trim();
+        // Some hosts (e.g. .NET pipes) prefix the first line with a UTF-8 BOM.
+        let trimmed = line.trim().trim_start_matches('\u{feff}');
         if trimmed.is_empty() {
             continue;
         }

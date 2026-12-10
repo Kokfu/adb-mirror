@@ -233,6 +233,8 @@ impl MirrorApp {
         let mut theme_changed = false;
         let mut install_tools = false;
         let mut open_shots = false;
+        let mut show_guide = false;
+        let mut open_data = false;
         let mirroring = self.devices.iter().any(|d| d.mirroring);
         shell::page_body(ui, &p, |ui| {
             // Appearance.
@@ -429,8 +431,26 @@ impl MirrorApp {
                 });
                 ui.add_space(6.0);
                 widgets::caption(ui, &format!("Formerly ADB Mirror — your settings, names, PINs and automations carry over unchanged. Data folder: {}", app_data_dir().display()));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if Btn::secondary("Show the setup guide").small().show(ui).clicked() {
+                        show_guide = true;
+                    }
+                    if Btn::secondary("Open data folder").icon(Icon::Folder).small().show(ui).clicked() {
+                        open_data = true;
+                    }
+                });
             });
         });
+        if show_guide {
+            self.onboarding = onboarding::Onboarding::new(true);
+            self.page = Page::Devices;
+        }
+        if open_data {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(app_data_dir())
+                .spawn();
+        }
         if changed {
             self.persist_options();
         }

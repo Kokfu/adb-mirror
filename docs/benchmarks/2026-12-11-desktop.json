@@ -10,14 +10,38 @@
   "total_bytes": 5238784,
   "zip_of_both_exes_bytes": 2333907,
   "zip_method": "PowerShell Compress-Archive (default compression) of the two .exe files only",
-  "cli_warm_process_to_exit_ms": { "median": 51.28, "min": 49.56, "max": 56.9 },
-  "gui_warm_process_to_responsive_window_ms": { "median": 247.59, "min": 215.13, "max": 328.03 },
+  "cli_warm_process_to_exit_ms": {
+    "median": 51.28,
+    "min": 49.56,
+    "max": 56.9
+  },
+  "gui_warm_process_to_responsive_window_ms": {
+    "median": 247.59,
+    "min": 215.13,
+    "max": 328.03
+  },
   "gui_idle_after_ms": 2500,
-  "gui_idle_private_bytes_mib": { "median": 42.21, "min": 42.02, "max": 42.48 },
-  "gui_idle_working_set_mib": { "median": 96.57, "min": 96.38, "max": 96.67 },
+  "gui_idle_private_bytes_mib": {
+    "median": 42.21,
+    "min": 42.02,
+    "max": 42.48
+  },
+  "gui_idle_working_set_mib": {
+    "median": 96.57,
+    "min": 96.38,
+    "max": 96.67
+  },
   "notes": [
     "GUI idle numbers are for the first-run screen with no phones; each mirrored phone adds a separate scrcpy process (about 62 MB private memory each in the v0.7.0 measurement with 3 Wi-Fi phones).",
     "Working set includes shared graphics-driver pages, so private bytes is the better 'memory used by this app' figure.",
     "CLI time is process start to exit as seen from PowerShell's Process API, which adds launch overhead compared with Measure-Command."
-  ]
+  ],
+  "after_rename_sizes": {
+    "commit": "33692f5 + showcase (exe names from step 3)",
+    "mirrorpilot_gui_bytes": 3682816,
+    "mirrorpilot_cli_bytes": 1556992,
+    "adb_mirror_alias_shims_bytes": 795648,
+    "total_installed_exe_bytes": 6035456,
+    "note": "adb-mirror.exe and adb-mirror-gui.exe are small compatibility shims that start MirrorPilot with the same arguments."
+  }
 }

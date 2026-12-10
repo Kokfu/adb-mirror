@@ -24,7 +24,7 @@ Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure
 
 | What | Result | How |
 | :-- | --: | :-- |
-| App size on disk | **5.0 MiB** (GUI 3.5 MiB + CLI 1.5 MiB) | file sizes of the two `.exe` files |
+| App size on disk | **5.0 MiB** (GUI 3.5 MiB + CLI 1.5 MiB), plus 0.8 MiB for the two `adb-mirror` compatibility shims | file sizes of the `.exe` files |
 | Both files zipped | 2.2 MiB | `Compress-Archive` |
 | Memory while idle | **42 MiB** private (median of 7) | first-run screen, no phones, 2.5 s after start |
 | Time until the window responds | **248 ms** median (215–328) | process start → `WaitForInputIdle` |

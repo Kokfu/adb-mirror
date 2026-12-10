@@ -175,6 +175,79 @@ pub fn begin_frame(ctx: &egui::Context) {
 }
 
 /// Palette of the current frame (see [`begin_frame`]).
+pub fn is_dark() -> bool {
+    CURRENT_DARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Text colour for a tinted badge: the bright accent reads well on dark surfaces,
+/// but on light ones it is darkened until it clears WCAG AA (4.5:1) on white.
+pub fn badge_text(color: Color32) -> Color32 {
+    if is_dark() {
+        return color;
+    }
+    let mut c = color;
+    for _ in 0..12 {
+        if contrast_on_white(c) >= 4.5 {
+            break;
+        }
+        c = Color32::from_rgb(
+            (c.r() as f32 * 0.85) as u8,
+            (c.g() as f32 * 0.85) as u8,
+            (c.b() as f32 * 0.85) as u8,
+        );
+    }
+    c
+}
+
+fn contrast_on_white(c: Color32) -> f32 {
+    fn lin(v: u8) -> f32 {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let l = 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+    1.05 / (l + 0.05)
+}
+
+/// Makes the native Windows title bar follow the app theme (Windows 10 2004+ / 11).
+/// Re-applied only when the resolved theme changes.
+#[cfg(windows)]
+pub fn sync_title_bar(frame: &eframe::Frame, dark: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static APPLIED: AtomicU8 = AtomicU8::new(2); // 0 light, 1 dark, 2 unknown
+    let want = dark as u8;
+    if APPLIED.load(Ordering::Relaxed) == want {
+        return;
+    }
+    let Ok(handle) = frame.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else {
+        return;
+    };
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    let value: i32 = want as i32;
+    // SAFETY: valid HWND from winit; value points to a BOOL-sized i32 for the call.
+    let hr = unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            h.hwnd.get() as _,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &value as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    if hr >= 0 {
+        APPLIED.store(want, Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn sync_title_bar(_frame: &eframe::Frame, _dark: bool) {}
+
 pub fn cur() -> Palette {
     if CURRENT_DARK.load(std::sync::atomic::Ordering::Relaxed) {
         DARK

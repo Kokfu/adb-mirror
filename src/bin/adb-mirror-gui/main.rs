@@ -970,7 +970,7 @@ impl eframe::App for MirrorApp {
         raw_input.max_texture_side = Some(raw_input.max_texture_side.unwrap_or(2048).min(2048));
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_events();
 
         // Live Macro Recorder: append newly recorded actions from mirrored phone windows in real time
@@ -1083,6 +1083,7 @@ impl eframe::App for MirrorApp {
         }
 
         theme::begin_frame(ctx);
+        theme::sync_title_bar(frame, theme::is_dark());
         let p = theme::pal(ctx);
         self.rail(ctx, &p);
         egui::CentralPanel::default()
@@ -1119,7 +1120,12 @@ fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         .corner_radius(4.0)
         .inner_margin(egui::Margin::symmetric(5, 2))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).size(10.5).strong().color(color));
+            ui.label(
+                egui::RichText::new(text)
+                    .size(10.5)
+                    .strong()
+                    .color(theme::badge_text(color)),
+            );
         });
 }
 

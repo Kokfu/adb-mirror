@@ -457,6 +457,9 @@ fn print_err(json_mode: bool, msg: &str) -> ExitCode {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Settle the Human Takeover default before any command writes profile state, so a
+    // brand-new profile is recorded as "agents paused" (see agent_pause_state).
+    let _ = adb_mirror::agent_pause_state();
 
     let Some(command) = cli.command else {
         return match launch_gui_detached() {

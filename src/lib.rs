@@ -240,22 +240,75 @@ struct AgentPauseState {
     reason: Option<String>,
 }
 
+/// Whether AI agents may run mutating tools (Human Takeover state).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentPause {
+    /// Agents may tap, type, install and run automations.
+    Allowed,
+    /// The human paused agents. Read-only tools keep working.
+    Paused { reason: Option<String> },
+    /// The pause file exists but cannot be read or parsed. Fails closed: treated as paused.
+    Unreadable,
+}
+
+impl AgentPause {
+    pub fn is_paused(&self) -> bool {
+        !matches!(self, AgentPause::Allowed)
+    }
+}
+
+/// Reason recorded when a brand-new profile starts with agents paused.
+pub const FRESH_PROFILE_PAUSE_REASON: &str = "New install: agents start paused";
+
+/// Files whose presence means the profile was used before agents started paused by
+/// default. Such profiles keep their old behaviour (allowed) until the user pauses.
+const EXISTING_PROFILE_FILES: &[&str] = &["config.json", "automations.json", "sessions.json"];
+
+/// Current Human Takeover state. A fresh profile is paused (and the choice is written
+/// down so it sticks); an unreadable or malformed pause file counts as paused.
+pub fn agent_pause_state() -> AgentPause {
+    agent_pause_state_in(&app_data_dir())
+}
+
+fn agent_pause_state_in(dir: &Path) -> AgentPause {
+    let path = dir.join("agent_pause.json");
+    match fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<AgentPauseState>(&text) {
+            Ok(st) if st.paused => AgentPause::Paused { reason: st.reason },
+            Ok(_) => AgentPause::Allowed,
+            Err(_) => AgentPause::Unreadable,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if EXISTING_PROFILE_FILES.iter().any(|f| dir.join(f).exists()) {
+                AgentPause::Allowed
+            } else {
+                let _ = write_agent_pause(&path, true, Some(FRESH_PROFILE_PAUSE_REASON));
+                AgentPause::Paused {
+                    reason: Some(FRESH_PROFILE_PAUSE_REASON.to_string()),
+                }
+            }
+        }
+        Err(_) => AgentPause::Unreadable,
+    }
+}
+
 /// Returns true when the human operator has paused AI agent mutating actions (Human Takeover).
+/// Fails closed: a malformed or unreadable pause file also returns true.
 pub fn is_agent_paused() -> bool {
-    fs::read_to_string(agent_pause_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<AgentPauseState>(&s).ok())
-        .map(|st| st.paused)
-        .unwrap_or(false)
+    agent_pause_state().is_paused()
 }
 
 pub fn set_agent_paused(paused: bool, reason: Option<&str>) -> Result<(), String> {
+    write_agent_pause(&agent_pause_path(), paused, reason)
+}
+
+fn write_agent_pause(path: &Path, paused: bool, reason: Option<&str>) -> Result<(), String> {
     let st = AgentPauseState {
         paused,
         reason: reason.map(str::to_string),
     };
     let json = serde_json::to_string_pretty(&st).map_err(|e| e.to_string())?;
-    atomic_write(&agent_pause_path(), json.as_bytes())
+    atomic_write(path, json.as_bytes())
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -2778,6 +2831,73 @@ pub fn tile_mirror_windows() -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pause_test_dir(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!(
+            "mirrorpilot-pause-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fresh_profile_starts_paused_and_remembers_it() {
+        let dir = pause_test_dir("fresh");
+        let st = agent_pause_state_in(&dir);
+        assert!(st.is_paused());
+        // The default is written down, so later state files don't lift the pause.
+        fs::write(dir.join("config.json"), "{}").unwrap();
+        assert!(agent_pause_state_in(&dir).is_paused());
+        let saved = fs::read_to_string(dir.join("agent_pause.json")).unwrap();
+        assert!(saved.contains("\"paused\": true"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn existing_profile_without_pause_file_keeps_agents_allowed() {
+        let dir = pause_test_dir("existing");
+        fs::write(dir.join("config.json"), "{}").unwrap();
+        assert_eq!(agent_pause_state_in(&dir), AgentPause::Allowed);
+        assert!(!dir.join("agent_pause.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_or_unreadable_pause_file_fails_closed() {
+        let dir = pause_test_dir("malformed");
+        fs::write(dir.join("config.json"), "{}").unwrap();
+        for bad in ["", "not json", "{}", r#"{"paused":"no"}"#, r#"{"paused":null}"#] {
+            fs::write(dir.join("agent_pause.json"), bad).unwrap();
+            assert_eq!(agent_pause_state_in(&dir), AgentPause::Unreadable, "{bad:?}");
+            assert!(agent_pause_state_in(&dir).is_paused());
+        }
+        // A read error other than "not found" (here: a directory) also fails closed.
+        fs::remove_file(dir.join("agent_pause.json")).unwrap();
+        fs::create_dir(dir.join("agent_pause.json")).unwrap();
+        assert_eq!(agent_pause_state_in(&dir), AgentPause::Unreadable);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn valid_pause_file_is_respected() {
+        let dir = pause_test_dir("valid");
+        let path = dir.join("agent_pause.json");
+        write_agent_pause(&path, false, Some("test")).unwrap();
+        assert_eq!(agent_pause_state_in(&dir), AgentPause::Allowed);
+        write_agent_pause(&path, true, Some("GUI Human Takeover")).unwrap();
+        assert_eq!(
+            agent_pause_state_in(&dir),
+            AgentPause::Paused {
+                reason: Some("GUI Human Takeover".into())
+            }
+        );
+        // Files written by older versions (no reason field) still parse.
+        fs::write(&path, r#"{"paused":false}"#).unwrap();
+        assert_eq!(agent_pause_state_in(&dir), AgentPause::Allowed);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_parse_wm_size() {

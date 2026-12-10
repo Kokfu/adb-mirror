@@ -144,7 +144,12 @@ impl MirrorApp {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     if paused {
                         widgets::pill(ui, Tone::Paused, "Agents paused");
-                        ui.add(egui::Label::new(egui::RichText::new("You're in control. Agents can look, but can't tap or type.").size(11.5).color(p.muted)).wrap());
+                        let text = if self.agent_pause_unreadable {
+                            "The pause setting couldn't be read, so agents are held paused to be safe."
+                        } else {
+                            "You're in control. Agents can look, but can't tap or type."
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(p.muted)).wrap());
                         toggle = full_width(ui, Btn::secondary("Let agents continue").icon(Icon::Play));
                     } else {
                         widgets::pill(ui, Tone::Agent, "Agents can control");
@@ -162,7 +167,7 @@ impl MirrorApp {
     pub(super) fn set_agents_paused(&mut self, pause: bool) {
         match set_agent_paused(pause, Some("GUI Human Takeover")) {
             Ok(()) => {
-                self.agent_paused = pause;
+                self.refresh_agent_pause();
                 self.set_toast(
                     true,
                     if pause {

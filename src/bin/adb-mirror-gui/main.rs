@@ -6,13 +6,14 @@ use adb_mirror::automation::{
 };
 use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
-    acquire_single_instance_or_focus, adb_connect, adb_disconnect, adb_pair, app_data_dir, brand,
-    broadcast_click_text, broadcast_install_apk, broadcast_keyevent, broadcast_push_file,
-    broadcast_scroll, broadcast_unlock, capture_screenshot, enable_wireless_adb, find_adb,
-    find_scrcpy, forget_wifi_host, is_agent_paused, last_session_disconnected_unexpectedly,
-    launch_winget_prereq_install, list_devices, load_config, open_screenshots_folder, save_config,
-    set_agent_paused, set_device_alias, set_device_note, start_all, start_mirror, stop_all,
-    stop_mirror, tile_mirror_windows, DeviceInfo, MirrorOptions, Transport,
+    acquire_single_instance_or_focus, adb_connect, adb_disconnect, adb_pair, agent_pause_state,
+    app_data_dir, brand, broadcast_click_text, broadcast_install_apk, broadcast_keyevent,
+    broadcast_push_file, broadcast_scroll, broadcast_unlock, capture_screenshot,
+    enable_wireless_adb, find_adb, find_scrcpy, forget_wifi_host,
+    last_session_disconnected_unexpectedly, launch_winget_prereq_install, list_devices,
+    load_config, open_screenshots_folder, save_config, set_agent_paused, set_device_alias,
+    set_device_note, start_all, start_mirror, stop_all, stop_mirror, tile_mirror_windows,
+    AgentPause, DeviceInfo, MirrorOptions, Transport,
 };
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -175,6 +176,8 @@ struct MirrorApp {
     editing_note_text: String,
     revealed_notes: HashSet<String>,
     agent_paused: bool,
+    /// The pause file could not be read, so agents are held paused (fail closed).
+    agent_pause_unreadable: bool,
     // No-code Automations state
     automations: Vec<Automation>,
     selected_auto_idx: usize,
@@ -595,6 +598,7 @@ impl MirrorApp {
             }
         }
         let _ = cmd_tx.send(WorkerCmd::Refresh);
+        let pause = agent_pause_state();
 
         Self {
             cmd_tx,
@@ -624,7 +628,8 @@ impl MirrorApp {
             editing_note_serial: None,
             editing_note_text: String::new(),
             revealed_notes: HashSet::new(),
-            agent_paused: is_agent_paused(),
+            agent_paused: pause.is_paused(),
+            agent_pause_unreadable: pause == AgentPause::Unreadable,
             automations,
             selected_auto_idx: 0,
             installed_packages: Vec::new(),
@@ -949,6 +954,14 @@ impl MirrorApp {
     }
 }
 
+impl MirrorApp {
+    fn refresh_agent_pause(&mut self) {
+        let pause = agent_pause_state();
+        self.agent_paused = pause.is_paused();
+        self.agent_pause_unreadable = pause == AgentPause::Unreadable;
+    }
+}
+
 impl eframe::App for MirrorApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         // egui sizes its glyph atlas to the GPU's largest texture side (often
@@ -974,7 +987,7 @@ impl eframe::App for MirrorApp {
 
         if self.last_poll.elapsed() >= Duration::from_secs(2) {
             self.last_poll = Instant::now();
-            self.agent_paused = is_agent_paused();
+            self.refresh_agent_pause();
             let _ = self.cmd_tx.send(WorkerCmd::Refresh);
         }
 
@@ -1125,6 +1138,8 @@ fn main() -> eframe::Result<()> {
     if !acquire_single_instance_or_focus() {
         return Ok(());
     }
+    // Record "agents paused" for a brand-new profile before anything else writes state.
+    let _ = agent_pause_state();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(brand::PRODUCT_NAME)

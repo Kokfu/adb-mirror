@@ -2704,15 +2704,15 @@ pub fn acquire_single_instance_or_focus() -> bool {
 
 pub fn launch_gui_detached() -> Result<(), String> {
     let current = env::current_exe().map_err(|e| e.to_string())?;
-    let gui_name = if cfg!(windows) {
-        "adb-mirror-gui.exe"
-    } else {
-        "adb-mirror-gui"
-    };
-    let gui_exe = current
-        .parent()
-        .map(|p| p.join(gui_name))
-        .unwrap_or_else(|| PathBuf::from(gui_name));
+    let dir = current.parent().map(Path::to_path_buf).unwrap_or_default();
+    // Prefer the MirrorPilot GUI; fall back to an older side-by-side `adb-mirror-gui`.
+    let candidates = [brand::GUI_NAME, brand::legacy::GUI_NAME]
+        .map(|name| dir.join(format!("{name}{}", env::consts::EXE_SUFFIX)));
+    let gui_exe = candidates
+        .iter()
+        .find(|p| p.is_file())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone());
 
     if !gui_exe.is_file() {
         return Err(format!("GUI binary not found at {}", gui_exe.display()));

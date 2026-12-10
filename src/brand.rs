@@ -38,6 +38,50 @@ pub const GUI_MUTEX_NAME: &str = legacy::GUI_MUTEX_NAME;
 /// Repository slug (docs, `--version`, About).
 pub const REPO_URL: &str = "https://github.com/Kokfu/adb-mirror";
 
+/// Set by the deprecated `adb-mirror` launcher on the `mirrorpilot` it starts, holding the
+/// name the launcher was invoked as. Its presence means "behave exactly like `adb-mirror`".
+pub const INVOKED_AS_VAR: &str = "MIRRORPILOT_INVOKED_AS";
+
+static LEGACY_INVOCATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records that this process was started as `adb-mirror` (called once, at CLI startup).
+pub fn set_legacy_invocation(on: bool) {
+    LEGACY_INVOCATION.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True when the CLI runs as the deprecated `adb-mirror` command, whose output must not change.
+pub fn legacy_invocation() -> bool {
+    LEGACY_INVOCATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Command name to show in CLI messages (`adb-mirror` when started under that name).
+pub fn cli_name() -> &'static str {
+    if legacy_invocation() {
+        legacy::CLI_NAME
+    } else {
+        CLI_NAME
+    }
+}
+
+/// Product name for CLI output (`ADB Mirror` when started as `adb-mirror`).
+pub fn cli_product_name() -> &'static str {
+    if legacy_invocation() {
+        legacy::PRODUCT_NAME
+    } else {
+        PRODUCT_NAME
+    }
+}
+
+/// Name in the MCP `initialize` reply: unchanged (`adb-mirror`) for clients that start the
+/// old command, `mirrorpilot` for the new one.
+pub fn mcp_server_name() -> &'static str {
+    if legacy_invocation() {
+        legacy::MCP_SERVER_NAME
+    } else {
+        MCP_SERVER_NAME
+    }
+}
+
 /// Pre-rebrand identity. Kept for migration and the deprecated `adb-mirror` alias.
 pub mod legacy {
     pub const PRODUCT_NAME: &str = "ADB Mirror";

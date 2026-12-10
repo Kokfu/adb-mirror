@@ -5,7 +5,7 @@
 //! written as a tiny COFF object with a `.rsrc` section, which both the MSVC linker and
 //! GNU ld accept. Adds roughly 45 KB per executable.
 
-#[path = "src/bin/adb-mirror-gui/mark_raster.rs"]
+#[path = "src/bin/mirrorpilot-gui/mark_raster.rs"]
 mod mark_raster;
 
 use std::env;
@@ -16,7 +16,7 @@ const SIZES: [u32; 7] = [16, 20, 24, 32, 40, 48, 64];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/bin/adb-mirror-gui/mark_raster.rs");
+    println!("cargo:rerun-if-changed=src/bin/mirrorpilot-gui/mark_raster.rs");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if os != "windows" || arch != "x86_64" {

@@ -640,7 +640,7 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
             "protocolVersion": "2024-11-05",
             "capabilities": { "tools": {} },
             "serverInfo": {
-                "name": "adb-mirror",
+                "name": crate::brand::mcp_server_name(),
                 "version": env!("CARGO_PKG_VERSION")
             }
             })
@@ -808,7 +808,7 @@ mod tests {
             "params": {}
         }))
         .unwrap();
-        assert_eq!(init["result"]["serverInfo"]["name"], "adb-mirror");
+        assert_eq!(init["result"]["serverInfo"]["name"], crate::brand::mcp_server_name());
 
         let list = handle_jsonrpc_request(&json!({
             "jsonrpc": "2.0",

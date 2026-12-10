@@ -10,7 +10,8 @@ use adb_mirror::{
     read_logcat, run_doctor, set_agent_paused, set_device_alias, set_device_note, start_all,
     start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
 };
-use clap::{Args, Parser, Subcommand};
+use adb_mirror::brand;
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -455,8 +456,30 @@ fn print_err(json_mode: bool, msg: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// `--help` description under the MirrorPilot name; the `adb-mirror` alias keeps the old one.
+const ABOUT: &str = "MirrorPilot: mirror, control and automate Android phones from Windows, with an agent-friendly CLI and MCP server (powered by scrcpy)";
+
+/// Parses the command line. Started through the deprecated `adb-mirror` alias (which sets
+/// `MIRRORPILOT_INVOKED_AS`), everything clap prints (name, usage, `--version`, errors) is
+/// exactly what `adb-mirror` printed before the rename.
+fn parse_cli() -> Cli {
+    let legacy_as = std::env::var_os(brand::INVOKED_AS_VAR);
+    // Not passed on to adb, scrcpy or the GUI.
+    std::env::remove_var(brand::INVOKED_AS_VAR);
+    let mut cmd = Cli::command();
+    match legacy_as {
+        Some(name) => {
+            brand::set_legacy_invocation(true);
+            cmd = cmd.bin_name(name.to_string_lossy().into_owned());
+        }
+        None => cmd = cmd.name(brand::CLI_NAME).about(ABOUT),
+    }
+    let matches = cmd.get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = parse_cli();
     // Settle the Human Takeover default before any command writes profile state, so a
     // brand-new profile is recorded as "agents paused" (see agent_pause_state).
     let _ = adb_mirror::agent_pause_state();
@@ -1025,7 +1048,7 @@ fn main() -> ExitCode {
             else {
                 return print_err(
                     cli.json,
-                    &format!("Automation '{name}' not found. Run 'adb-mirror automations' to list them."),
+                    &format!("Automation '{name}' not found. Run '{} automations' to list them.", brand::cli_name()),
                 );
             };
 
@@ -1093,7 +1116,7 @@ fn main() -> ExitCode {
                         .unwrap()
                 );
             } else {
-                println!("ADB Mirror v{}", report.version);
+                println!("{} v{}", brand::cli_product_name(), report.version);
                 println!(
                     "  adb:    {} ({})",
                     if report.adb_found { "OK" } else { "MISSING" },

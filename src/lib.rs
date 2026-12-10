@@ -1410,7 +1410,116 @@ pub fn broadcast_scroll(
             ))
         }
     };
-    broadcast_swipe_normalized(serials, nx1, ny1, nx2, ny2, 180, landscape)
+    broadcast_swipe_normalized(serials, nx1, ny1, nx2, ny2, 260, landscape)
+}
+
+/// Opens a URL in a browser across all target devices concurrently.
+/// Uses `--user 0` to bypass Xiaomi Dual Apps / Work Profile chooser popups.
+pub fn broadcast_open_url(
+    serials: &[String],
+    url: &str,
+    package: Option<&str>,
+) -> Result<Vec<BroadcastResult>, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("URL cannot be empty.".to_string());
+    }
+    let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let escaped = normalized.replace('\'', "'\\''");
+    let target_flag = match package.map(str::trim).filter(|p| !p.is_empty()) {
+        Some("chrome") | Some("com.android.chrome") => {
+            " -n com.android.chrome/com.google.android.apps.chrome.Main".to_string()
+        }
+        Some(p) if p.contains('/') => format!(" -n {p}"),
+        Some(p) => format!(" -p {p}"),
+        None => String::new(),
+    };
+    broadcast_shell_input(serials, |_| {
+        format!("am start --user 0 -a android.intent.action.VIEW{target_flag} -d '{escaped}'")
+    })
+}
+
+/// Launches an installed app or game by package name across all target devices concurrently.
+pub fn broadcast_launch_app(
+    serials: &[String],
+    package: &str,
+) -> Result<Vec<BroadcastResult>, String> {
+    let pkg = package.trim();
+    if pkg.is_empty() {
+        return Err("Package name cannot be empty (e.g. com.android.chrome).".to_string());
+    }
+    broadcast_shell_input(serials, |_| {
+        format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1")
+    })
+}
+
+/// Waits until `query` appears in the UI tree on all target devices (up to `timeout_secs`).
+pub fn broadcast_wait_text(
+    serials: &[String],
+    query: &str,
+    exact: bool,
+    timeout_secs: u64,
+) -> Result<Vec<BroadcastResult>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("Search text cannot be empty.".to_string());
+    }
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    let mut results = Vec::with_capacity(serials.len());
+
+    thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|serial| {
+                let adb_ref = &adb;
+                scope.spawn(move || {
+                    loop {
+                        let dump = new_hidden_command(adb_ref)
+                            .args([
+                                "-s",
+                                serial,
+                                "shell",
+                                "uiautomator dump /data/local/tmp/adb_mirror_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/adb_mirror_ui.xml",
+                            ])
+                            .output();
+                        if let Ok(out) = dump {
+                            if out.status.success() && !out.stdout.is_empty() {
+                                let xml = String::from_utf8_lossy(&out.stdout);
+                                if let Some((cx, cy, label)) = find_ui_node_center(&xml, q, exact) {
+                                    return BroadcastResult {
+                                        serial: serial.clone(),
+                                        ok: true,
+                                        message: format!("Found '{label}' at ({cx}, {cy})"),
+                                    };
+                                }
+                            }
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            return BroadcastResult {
+                                serial: serial.clone(),
+                                ok: false,
+                                message: format!("Timed out waiting for '{q}'"),
+                            };
+                        }
+                        thread::sleep(Duration::from_millis(600));
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            if let Ok(r) = h.join() {
+                results.push(r);
+            }
+        }
+    });
+
+    Ok(results)
 }
 
 fn unescape_xml_attr(s: &str) -> String {

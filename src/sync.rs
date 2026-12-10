@@ -1,16 +1,19 @@
 //! Real-time multi-device Sync Control via Windows low-level mouse & keyboard hooks.
 //!
-//! When enabled, any tap, long-press, swipe, scroll, back (right-click), home (middle-click),
-//! or key press performed inside ANY synced `scrcpy` window is normalized to `(0.0..1.0, 0.0..1.0)`
-//! and broadcast simultaneously to all OTHER devices in the sync group via persistent `adb shell`
-//! stdin pipes.
+//! Architecture designed for smooth, reliable control across mixed phone models & screen sizes:
+//! - Mouse release coordinates are clamped to the source window client rect so fast swipes that
+//!   cross the edge of a `scrcpy` window NEVER collapse into accidental taps.
+//! - Each target device runs on its own dedicated serial worker thread with a persistent
+//!   `adb -s <serial> shell` pipe synchronized via an end-of-command sentinel (`echo __OK__`),
+//!   eliminating overlapping `input` processes that corrupt swipes into taps or dropped scrolls.
+//! - Rapid mouse-wheel ticks are coalesced into a single clean, smooth scroll gesture per device.
 
 #[cfg(windows)]
 mod imp {
     use crate::{escape_adb_input_text, find_adb, map_normalized_coords, new_hidden_command};
     use std::collections::HashMap;
-    use std::io::Write;
-    use std::process::{Child, ChildStdin, Stdio};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Child, ChildStdin, ChildStdout, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
@@ -30,6 +33,8 @@ mod imp {
         KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP,
     };
+
+    const SENTINEL: &str = "__ADB_MIRROR_SYNC_DONE__";
 
     #[derive(Debug, Clone)]
     pub struct SyncTarget {
@@ -56,6 +61,12 @@ mod imp {
             duration_ms: u32,
             landscape: bool,
         },
+        Wheel {
+            source_serial: String,
+            /// +1 = scroll up (finger moves down), -1 = scroll down (finger moves up)
+            dir: i32,
+            landscape: bool,
+        },
         Key {
             source_serial: String,
             keycode: String,
@@ -64,6 +75,35 @@ mod imp {
             source_serial: String,
             text: String,
         },
+    }
+
+    #[derive(Debug, Clone)]
+    enum DeviceJob {
+        Tap {
+            width: u32,
+            height: u32,
+            nx: f32,
+            ny: f32,
+            landscape: bool,
+        },
+        Swipe {
+            width: u32,
+            height: u32,
+            nx1: f32,
+            ny1: f32,
+            nx2: f32,
+            ny2: f32,
+            duration_ms: u32,
+            landscape: bool,
+        },
+        Wheel {
+            width: u32,
+            height: u32,
+            dir: i32,
+            landscape: bool,
+        },
+        Key(String),
+        Text(String),
     }
 
     struct DragState {
@@ -111,7 +151,11 @@ mod imp {
         guard.iter().find(|t| t.pid == pid).cloned()
     }
 
-    fn client_norm_coords(hwnd: HWND, screen_pt: POINT) -> Option<(f32, f32, bool)> {
+    /// Computes normalized `(nx, ny, landscape)` relative to the window's client rect.
+    /// When `allow_outside` is false (used on press), points outside the client rect (such as the
+    /// title bar) return `None`. When `allow_outside` is true (used on drag release), points that
+    /// crossed past the window edge clamp cleanly to `0.0..=1.0` so fast swipes never turn into taps.
+    fn client_norm_coords(hwnd: HWND, screen_pt: POINT, allow_outside: bool) -> Option<(f32, f32, bool)> {
         unsafe {
             let mut rect: RECT = std::mem::zeroed();
             if GetClientRect(hwnd, &mut rect) == 0 {
@@ -128,7 +172,8 @@ mod imp {
             }
             let local_x = screen_pt.x - top_left.x;
             let local_y = screen_pt.y - top_left.y;
-            if local_x < 0 || local_y < 0 || local_x > width || local_y > height {
+            if !allow_outside && (local_x < 0 || local_y < 0 || local_x > width || local_y > height)
+            {
                 return None;
             }
             let nx = (local_x as f32 / width as f32).clamp(0.0, 1.0);
@@ -155,7 +200,7 @@ mod imp {
                 WM_LBUTTONDOWN => {
                     let hwnd = WindowFromPoint(pt);
                     if let Some(target) = hwnd_to_target(hwnd) {
-                        if let Some((nx, ny, landscape)) = client_norm_coords(hwnd, pt) {
+                        if let Some((nx, ny, landscape)) = client_norm_coords(hwnd, pt, false) {
                             if let Ok(mut drag) = global_state().drag.try_lock() {
                                 *drag = Some(DragState {
                                     source_serial: target.serial,
@@ -177,26 +222,26 @@ mod imp {
                         .and_then(|mut g| g.take());
                     if let Some(drag) = active {
                         let hwnd = drag.hwnd as HWND;
-                        let (end_nx, end_ny, landscape) = client_norm_coords(hwnd, pt)
+                        // IMPORTANT: allow_outside = true so fast swipes crossing the window border
+                        // clamp to 0.0 / 1.0 instead of collapsing into a tap on start_nx/start_ny!
+                        let (end_nx, end_ny, landscape) = client_norm_coords(hwnd, pt, true)
                             .unwrap_or((drag.start_nx, drag.start_ny, drag.landscape));
                         let dx = (end_nx - drag.start_nx).abs();
                         let dy = (end_ny - drag.start_ny).abs();
                         let dist = (dx * dx + dy * dy).sqrt();
                         let dur_ms = drag.started_at.elapsed().as_millis() as u32;
 
-                        if dist < 0.012 && dur_ms >= 600 {
-                            // Genuine long-press (held still >= 600ms)
+                        if dist < 0.012 && dur_ms >= 650 {
                             emit_event(SyncEvent::Swipe {
                                 source_serial: drag.source_serial,
                                 nx1: drag.start_nx,
                                 ny1: drag.start_ny,
                                 nx2: drag.start_nx,
                                 ny2: drag.start_ny,
-                                duration_ms: dur_ms.clamp(600, 2000),
+                                duration_ms: dur_ms.clamp(650, 2000),
                                 landscape,
                             });
-                        } else if dist < 0.025 {
-                            // Clean tap (avoid short/slow micro-drags becoming long-presses on 720p)
+                        } else if dist < 0.028 {
                             emit_event(SyncEvent::Tap {
                                 source_serial: drag.source_serial,
                                 nx: drag.start_nx,
@@ -204,15 +249,16 @@ mod imp {
                                 landscape,
                             });
                         } else {
-                            // Snappy fling/scroll swipe: capping to 110..260ms prevents Android
-                            // launchers from misinterpreting slow drags as icon long-press/uninstall.
+                            // 220..320ms produces ~14 smooth touch samples on Android — fast enough
+                            // to never trigger long-press/uninstall, smooth enough that ColorOS,
+                            // EMUI, and HyperOS all reliably register every page-flip & scroll.
                             emit_event(SyncEvent::Swipe {
                                 source_serial: drag.source_serial,
                                 nx1: drag.start_nx,
                                 ny1: drag.start_ny,
                                 nx2: end_nx,
                                 ny2: end_ny,
-                                duration_ms: dur_ms.clamp(110, 260),
+                                duration_ms: dur_ms.clamp(220, 320),
                                 landscape,
                             });
                         }
@@ -221,7 +267,7 @@ mod imp {
                 WM_RBUTTONUP => {
                     let hwnd = WindowFromPoint(pt);
                     if let Some(target) = hwnd_to_target(hwnd) {
-                        if client_norm_coords(hwnd, pt).is_some() {
+                        if client_norm_coords(hwnd, pt, false).is_some() {
                             emit_event(SyncEvent::Key {
                                 source_serial: target.serial,
                                 keycode: "KEYCODE_BACK".to_string(),
@@ -232,7 +278,7 @@ mod imp {
                 WM_MBUTTONUP => {
                     let hwnd = WindowFromPoint(pt);
                     if let Some(target) = hwnd_to_target(hwnd) {
-                        if client_norm_coords(hwnd, pt).is_some() {
+                        if client_norm_coords(hwnd, pt, false).is_some() {
                             emit_event(SyncEvent::Key {
                                 source_serial: target.serial,
                                 keycode: "KEYCODE_HOME".to_string(),
@@ -243,23 +289,15 @@ mod imp {
                 WM_MOUSEWHEEL => {
                     let hwnd = WindowFromPoint(pt);
                     if let Some(target) = hwnd_to_target(hwnd) {
-                        if let Some((_nx, _ny, landscape)) = client_norm_coords(hwnd, pt) {
+                        if let Some((_nx, _ny, landscape)) = client_norm_coords(hwnd, pt, false) {
                             let delta = (ms.mouseData >> 16) as i16;
-                            // Use safe center-line swipe so mouse-wheel scrolling never hits edge icons
-                            let (ny1, ny2) = if delta > 0 {
-                                (0.32_f32, 0.68_f32)
-                            } else {
-                                (0.68_f32, 0.32_f32)
-                            };
-                            emit_event(SyncEvent::Swipe {
-                                source_serial: target.serial,
-                                nx1: 0.50,
-                                ny1,
-                                nx2: 0.50,
-                                ny2,
-                                duration_ms: 180,
-                                landscape,
-                            });
+                            if delta != 0 {
+                                emit_event(SyncEvent::Wheel {
+                                    source_serial: target.serial,
+                                    dir: if delta > 0 { 1 } else { -1 },
+                                    landscape,
+                                });
+                            }
                         }
                     }
                 }
@@ -280,7 +318,6 @@ mod imp {
         {
             let fg = GetForegroundWindow();
             if let Some(target) = hwnd_to_target(fg) {
-                // Skip Ctrl/Alt shortcuts (like Alt+F, Ctrl+C) so scrcpy shortcuts don't misfire
                 if !is_key_down(VK_CONTROL) && !is_key_down(VK_MENU) {
                     let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
                     let vk = kb.vkCode as u16;
@@ -333,7 +370,7 @@ mod imp {
                     base
                 })
             }
-            0x60..=0x69 => Some((b'0' + (vk - 0x60) as u8) as char), // Numpad 0-9
+            0x60..=0x69 => Some((b'0' + (vk - 0x60) as u8) as char),
             0xBD => Some(if shift { '_' } else { '-' }),
             0xBB => Some(if shift { '+' } else { '=' }),
             0xBE => Some(if shift { '>' } else { '.' }),
@@ -344,31 +381,56 @@ mod imp {
         }
     }
 
-    struct ShellConn {
+    struct SyncShellConn {
         child: Child,
         stdin: ChildStdin,
+        stdout: BufReader<ChildStdout>,
     }
 
-    impl ShellConn {
+    impl SyncShellConn {
         fn spawn(serial: &str) -> Option<Self> {
             let adb = find_adb()?;
             let mut child = new_hidden_command(&adb)
                 .args(["-s", serial, "shell"])
                 .stdin(Stdio::piped())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
                 .ok()?;
             let stdin = child.stdin.take()?;
-            Some(Self { child, stdin })
+            let stdout = BufReader::new(child.stdout.take()?);
+            Some(Self {
+                child,
+                stdin,
+                stdout,
+            })
         }
 
-        fn send_line(&mut self, line: &str) -> bool {
-            writeln!(self.stdin, "{line}").is_ok() && self.stdin.flush().is_ok()
+        /// Executes one command synchronously inside the persistent `adb shell` and waits for
+        /// Android to finish before returning, guaranteeing zero overlapping touch injections.
+        fn exec_sync(&mut self, cmd: &str) -> bool {
+            if writeln!(self.stdin, "{cmd}; echo {SENTINEL}").is_err() {
+                return false;
+            }
+            if self.stdin.flush().is_err() {
+                return false;
+            }
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match self.stdout.read_line(&mut line) {
+                    Ok(0) | Err(_) => return false,
+                    Ok(_) => {
+                        if line.trim() == SENTINEL {
+                            return true;
+                        }
+                    }
+                }
+            }
         }
     }
 
-    impl Drop for ShellConn {
+    impl Drop for SyncShellConn {
         fn drop(&mut self) {
             let _ = writeln!(self.stdin, "exit");
             let _ = self.child.kill();
@@ -376,8 +438,155 @@ mod imp {
         }
     }
 
+    fn build_swipe_cmd(
+        size: (u32, u32),
+        from: (f32, f32),
+        to: (f32, f32),
+        duration_ms: u32,
+        landscape: bool,
+    ) -> String {
+        let (width, height) = size;
+        let (nx1, ny1) = from;
+        let (nx2, ny2) = to;
+        let (mut x1, mut y1) = map_normalized_coords(width, height, nx1, ny1, landscape);
+        let (mut x2, mut y2) = map_normalized_coords(width, height, nx2, ny2, landscape);
+
+        let is_directional = (nx1 - nx2).abs() > 0.001 || (ny1 - ny2).abs() > 0.001;
+        if is_directional {
+            let dx = x2 as f32 - x1 as f32;
+            let dy = y2 as f32 - y1 as f32;
+            let px_dist = (dx * dx + dy * dy).sqrt();
+            // Guarantee >= 140px travel so even 720p screens cleanly clear Android touchSlop
+            if px_dist > 1.0 && px_dist < 140.0 {
+                let scale = 140.0 / px_dist;
+                let (max_w, max_h) = if landscape {
+                    (width.max(height) as f32 - 1.0, width.min(height) as f32 - 1.0)
+                } else {
+                    (width.min(height) as f32 - 1.0, width.max(height) as f32 - 1.0)
+                };
+                let mx = (x1 as f32 + x2 as f32) * 0.5;
+                let my = (y1 as f32 + y2 as f32) * 0.5;
+                x1 = (mx - dx * 0.5 * scale).clamp(0.0, max_w).round() as u32;
+                y1 = (my - dy * 0.5 * scale).clamp(0.0, max_h).round() as u32;
+                x2 = (mx + dx * 0.5 * scale).clamp(0.0, max_w).round() as u32;
+                y2 = (my + dy * 0.5 * scale).clamp(0.0, max_h).round() as u32;
+            }
+        }
+        format!("input swipe {x1} {y1} {x2} {y2} {duration_ms}")
+    }
+
+    fn run_device_worker(serial: String, rx: Receiver<DeviceJob>) {
+        let mut conn: Option<SyncShellConn> = SyncShellConn::spawn(&serial);
+
+        while let Ok(first_job) = rx.recv() {
+            // Coalesce consecutive queued wheel ticks so fast mouse-wheel flicks become ONE clean,
+            // smooth scroll instead of spawning 6 conflicting swipes or lagging behind.
+            let mut pending_next: Option<DeviceJob> = None;
+            let cmd = match first_job {
+                DeviceJob::Wheel {
+                    width,
+                    height,
+                    mut dir,
+                    landscape,
+                } => {
+                    let mut notches = 1i32;
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            DeviceJob::Wheel { dir: d2, .. } if d2 == dir => {
+                                notches = (notches + 1).min(4);
+                            }
+                            other => {
+                                pending_next = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    // Scale travel cleanly from 34% (1 notch) up to 58% (fast flick)
+                    let span = (0.34 + (notches - 1) as f32 * 0.08).min(0.58);
+                    let half = span * 0.5;
+                    let (ny1, ny2) = if dir > 0 {
+                        (0.50 - half, 0.50 + half)
+                    } else {
+                        (0.50 + half, 0.50 - half)
+                    };
+                    let _ = &mut dir;
+                    build_swipe_cmd((width, height), (0.50, ny1), (0.50, ny2), 260, landscape)
+                }
+                DeviceJob::Tap {
+                    width,
+                    height,
+                    nx,
+                    ny,
+                    landscape,
+                } => {
+                    let (x, y) = map_normalized_coords(width, height, nx, ny, landscape);
+                    format!("input tap {x} {y}")
+                }
+                DeviceJob::Swipe {
+                    width,
+                    height,
+                    nx1,
+                    ny1,
+                    nx2,
+                    ny2,
+                    duration_ms,
+                    landscape,
+                } => build_swipe_cmd((width, height), (nx1, ny1), (nx2, ny2), duration_ms, landscape),
+                DeviceJob::Key(kc) => format!("input keyevent {kc}"),
+                DeviceJob::Text(txt) => format!("input text {}", escape_adb_input_text(&txt)),
+            };
+
+            let sent = conn.as_mut().map(|c| c.exec_sync(&cmd)).unwrap_or(false);
+            if !sent {
+                conn = SyncShellConn::spawn(&serial);
+                if let Some(ref mut c) = conn {
+                    let _ = c.exec_sync(&cmd);
+                }
+            }
+
+            if let Some(extra) = pending_next {
+                let extra_cmd = match extra {
+                    DeviceJob::Tap {
+                        width,
+                        height,
+                        nx,
+                        ny,
+                        landscape,
+                    } => {
+                        let (x, y) = map_normalized_coords(width, height, nx, ny, landscape);
+                        format!("input tap {x} {y}")
+                    }
+                    DeviceJob::Swipe {
+                        width,
+                        height,
+                        nx1,
+                        ny1,
+                        nx2,
+                        ny2,
+                        duration_ms,
+                        landscape,
+                    } => build_swipe_cmd((width, height), (nx1, ny1), (nx2, ny2), duration_ms, landscape),
+                    DeviceJob::Wheel {
+                        width,
+                        height,
+                        dir,
+                        landscape,
+                    } => {
+                        let (ny1, ny2) = if dir > 0 { (0.33, 0.67) } else { (0.67, 0.33) };
+                        build_swipe_cmd((width, height), (0.50, ny1), (0.50, ny2), 260, landscape)
+                    }
+                    DeviceJob::Key(kc) => format!("input keyevent {kc}"),
+                    DeviceJob::Text(txt) => format!("input text {}", escape_adb_input_text(&txt)),
+                };
+                if let Some(ref mut c) = conn {
+                    let _ = c.exec_sync(&extra_cmd);
+                }
+            }
+        }
+    }
+
     fn run_broadcaster(rx: Receiver<SyncEvent>) {
-        let mut pool: HashMap<String, ShellConn> = HashMap::new();
+        let mut workers: HashMap<String, Sender<DeviceJob>> = HashMap::new();
 
         while let Ok(ev) = rx.recv() {
             let targets = global_state()
@@ -389,6 +598,7 @@ mod imp {
             let source_serial = match &ev {
                 SyncEvent::Tap { source_serial, .. }
                 | SyncEvent::Swipe { source_serial, .. }
+                | SyncEvent::Wheel { source_serial, .. }
                 | SyncEvent::Key { source_serial, .. }
                 | SyncEvent::Text { source_serial, .. } => source_serial.as_str(),
             };
@@ -402,78 +612,53 @@ mod imp {
                 continue;
             }
 
-            // Keep pool clean of removed targets
-            pool.retain(|s, _| others.iter().any(|t| &t.serial == s) || s == source_serial);
+            // Drop workers for devices no longer in the sync group
+            workers.retain(|s, _| others.iter().any(|t| &t.serial == s) || s == source_serial);
 
-            // Build per-target shell commands
-            let cmds: Vec<(String, String)> = others
-                .iter()
-                .map(|t| {
-                    let cmd = match &ev {
-                        SyncEvent::Tap { nx, ny, landscape, .. } => {
-                            let (x, y) = map_normalized_coords(t.width, t.height, *nx, *ny, *landscape);
-                            format!("input tap {x} {y} &")
-                        }
-                        SyncEvent::Swipe {
-                            nx1,
-                            ny1,
-                            nx2,
-                            ny2,
-                            duration_ms,
-                            landscape,
-                            ..
-                        } => {
-                            let (mut x1, mut y1) =
-                                map_normalized_coords(t.width, t.height, *nx1, *ny1, *landscape);
-                            let (mut x2, mut y2) =
-                                map_normalized_coords(t.width, t.height, *nx2, *ny2, *landscape);
-                            // If this is a real directional swipe (not a stationary long-press),
-                            // guarantee >= 100px travel so 720p screens never drop below Android touchSlop.
-                            let is_directional = (*nx1 - *nx2).abs() > 0.001 || (*ny1 - *ny2).abs() > 0.001;
-                            if is_directional {
-                                let dx = x2 as f32 - x1 as f32;
-                                let dy = y2 as f32 - y1 as f32;
-                                let px_dist = (dx * dx + dy * dy).sqrt();
-                                if px_dist > 1.0 && px_dist < 100.0 {
-                                    let scale = 100.0 / px_dist;
-                                    let (max_w, max_h) = if *landscape {
-                                        (t.width.max(t.height) as f32 - 1.0, t.width.min(t.height) as f32 - 1.0)
-                                    } else {
-                                        (t.width.min(t.height) as f32 - 1.0, t.width.max(t.height) as f32 - 1.0)
-                                    };
-                                    let mx = (x1 as f32 + x2 as f32) * 0.5;
-                                    let my = (y1 as f32 + y2 as f32) * 0.5;
-                                    x1 = (mx - dx * 0.5 * scale).clamp(0.0, max_w).round() as u32;
-                                    y1 = (my - dy * 0.5 * scale).clamp(0.0, max_h).round() as u32;
-                                    x2 = (mx + dx * 0.5 * scale).clamp(0.0, max_w).round() as u32;
-                                    y2 = (my + dy * 0.5 * scale).clamp(0.0, max_h).round() as u32;
-                                }
-                            }
-                            format!("input swipe {x1} {y1} {x2} {y2} {duration_ms} &")
-                        }
-                        SyncEvent::Key { keycode, .. } => {
-                            format!("input keyevent {keycode} &")
-                        }
-                        SyncEvent::Text { text, .. } => {
-                            format!("input text {} &", escape_adb_input_text(text))
-                        }
-                    };
-                    (t.serial.clone(), cmd)
-                })
-                .collect();
-
-            for (serial, cmd) in cmds {
-                let ok = if let Some(conn) = pool.get_mut(&serial) {
-                    conn.send_line(&cmd)
-                } else {
-                    false
+            for t in others {
+                let job = match &ev {
+                    SyncEvent::Tap { nx, ny, landscape, .. } => DeviceJob::Tap {
+                        width: t.width,
+                        height: t.height,
+                        nx: *nx,
+                        ny: *ny,
+                        landscape: *landscape,
+                    },
+                    SyncEvent::Swipe {
+                        nx1,
+                        ny1,
+                        nx2,
+                        ny2,
+                        duration_ms,
+                        landscape,
+                        ..
+                    } => DeviceJob::Swipe {
+                        width: t.width,
+                        height: t.height,
+                        nx1: *nx1,
+                        ny1: *ny1,
+                        nx2: *nx2,
+                        ny2: *ny2,
+                        duration_ms: *duration_ms,
+                        landscape: *landscape,
+                    },
+                    SyncEvent::Wheel { dir, landscape, .. } => DeviceJob::Wheel {
+                        width: t.width,
+                        height: t.height,
+                        dir: *dir,
+                        landscape: *landscape,
+                    },
+                    SyncEvent::Key { keycode, .. } => DeviceJob::Key(keycode.clone()),
+                    SyncEvent::Text { text, .. } => DeviceJob::Text(text.clone()),
                 };
-                if !ok {
-                    if let Some(mut fresh) = ShellConn::spawn(&serial) {
-                        let _ = fresh.send_line(&cmd);
-                        pool.insert(serial, fresh);
-                    }
-                }
+
+                let tx = workers.entry(t.serial.clone()).or_insert_with(|| {
+                    let (dtx, drx) = mpsc::channel::<DeviceJob>();
+                    let serial_clone = t.serial.clone();
+                    thread::spawn(move || run_device_worker(serial_clone, drx));
+                    dtx
+                });
+                let _ = tx.send(job);
             }
 
             global_state()
@@ -545,7 +730,7 @@ mod imp {
             } else {
                 state.enabled.store(false, Ordering::SeqCst);
                 if let Ok(mut guard) = state.sender.lock() {
-                    *guard = None; // Closes channel so broadcaster thread drops ShellConns & exits
+                    *guard = None;
                 }
                 if let Ok(mut drag) = state.drag.lock() {
                     *drag = None;

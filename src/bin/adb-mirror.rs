@@ -1,9 +1,10 @@
 use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_click_text, broadcast_keyevent,
-    broadcast_scroll, broadcast_swipe_normalized, broadcast_tap_normalized, broadcast_text,
-    capture_screenshot, enable_wireless_adb, get_device_note, get_status, launch_gui_detached,
-    list_devices, load_config, open_screenshots_folder, set_device_alias, set_device_note,
-    start_all, start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
+    broadcast_launch_app, broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized,
+    broadcast_tap_normalized, broadcast_text, broadcast_wait_text, capture_screenshot,
+    enable_wireless_adb, get_device_note, get_status, launch_gui_detached, list_devices,
+    load_config, open_screenshots_folder, set_device_alias, set_device_note, start_all,
+    start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
@@ -184,6 +185,39 @@ enum BroadcastAction {
         /// Target landscape orientation
         #[arg(long)]
         landscape: bool,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+    /// Open a website URL in Chrome/default browser on all target devices concurrently
+    OpenUrl {
+        /// URL to open (e.g. https://en.m.wikipedia.org/wiki/Rust_(programming_language))
+        url: String,
+        /// Optional browser package (e.g. com.android.chrome) to ensure consistent browser & skip chooser
+        #[arg(short, long)]
+        package: Option<String>,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+    /// Launch an installed app or game by package name on all target devices concurrently
+    Launch {
+        /// Android package name (e.g. com.android.chrome)
+        package: String,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+    /// Wait until a visible UI label appears on all target devices (for reliable automation scripts)
+    WaitText {
+        /// Visible text or content-desc to wait for
+        query: String,
+        /// Require exact case-insensitive match
+        #[arg(long)]
+        exact: bool,
+        /// Max wait timeout in seconds
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
         /// Specific serials (defaults to all online devices)
         #[arg(long = "serial")]
         serials: Vec<String>,
@@ -727,6 +761,23 @@ fn main() -> ExitCode {
                     serials,
                 } => resolve_target_serials(&serials)
                     .and_then(|s| broadcast_scroll(&s, &direction, landscape)),
+                BroadcastAction::OpenUrl {
+                    url,
+                    package,
+                    serials,
+                } => resolve_target_serials(&serials)
+                    .and_then(|s| broadcast_open_url(&s, &url, package.as_deref())),
+                BroadcastAction::Launch { package, serials } => {
+                    resolve_target_serials(&serials)
+                        .and_then(|s| broadcast_launch_app(&s, &package))
+                }
+                BroadcastAction::WaitText {
+                    query,
+                    exact,
+                    timeout,
+                    serials,
+                } => resolve_target_serials(&serials)
+                    .and_then(|s| broadcast_wait_text(&s, &query, exact, timeout)),
             };
 
             match res {

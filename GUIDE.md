@@ -64,8 +64,9 @@ When mirroring 2, 3, or more phones concurrently, you can control all of them at
 - **Why the screen turns black**: Android sets the OS-level **`FLAG_SECURE`** flag on lockscreen PIN/password screens (and banking/DRM apps). Android's compositor intentionally blocks `scrcpy` and `adb screencap` from capturing `FLAG_SECURE` windows so screen-capture software cannot read passwords. This is enforced by Android itself (and cannot be bypassed without root).
 - **Why typing your PIN may be blocked on some phones (especially Huawei EMUI / Xiaomi MIUI / Oppo)**:
   1. Many OEMs block injected software keyboard/touch events on secure screens unless you enable extra Developer Options such as **"USB debugging (Security settings)"** or **"Allow ADB debugging in charge-only mode"**.
-  2. **Built-in workaround — HID Keyboard Mode**: Open **`Options ▼`** and enable **`HID keyboard`** (`--keyboard=uhid`). This makes `scrcpy` emulate a real physical USB/Bluetooth hardware keyboard on Android, which lets you type your PIN + press **Enter** even when the screen is black or software keyboard injection is blocked.
-  3. **Best setup for test phones**: Keep **Stay awake** enabled (checked by default in `ADB Mirror`), or set Screen Lock to **Swipe / None** on dedicated test devices so they don't re-lock during sessions.
+  2. **Built-in workaround — HID Keyboard Mode**: Open **`Options ▼`** and enable **`HID keyboard`** (`--keyboard=uhid`), then click **`Apply & Restart Mirrors`**. Click the phone window, press **Space** / **Enter** to open the PIN/password prompt, and type your PIN/password + **Enter** on your PC keyboard even while the screen is black.
+  3. **Xiaomi HyperOS (Android 14) disconnect on unlock**: HyperOS momentarily resets its ADB/display bridge the instant you unlock a secure lockscreen, causing `scrcpy` to drop (`WARN: Device disconnected`). **`Auto-reconnect on disconnect`** (enabled by default in **`Options ▼`**) automatically detects this and re-opens the unlocked mirror after a short 1.2s settle delay — while still leaving windows closed if you click **X** or **Stop** manually.
+  4. **Best setup for test phones**: Keep **Stay awake** enabled (checked by default in `ADB Mirror`), or set Screen Lock to **Swipe / None** on dedicated test devices so they don't re-lock during sessions.
 
 ---
 

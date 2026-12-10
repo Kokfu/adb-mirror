@@ -87,6 +87,8 @@ pub struct MirrorOptions {
     pub keyboard_uhid: bool,
     #[serde(default = "default_true")]
     pub wifi_optimize: bool,
+    #[serde(default = "default_true")]
+    pub auto_reconnect: bool,
     #[serde(default)]
     pub device_aliases: HashMap<String, String>,
     #[serde(default)]
@@ -109,6 +111,7 @@ impl Default for MirrorOptions {
             auto_mirror_on_launch: false,
             keyboard_uhid: false,
             wifi_optimize: true,
+            auto_reconnect: true,
             device_aliases: HashMap::new(),
             saved_wifi_hosts: Vec::new(),
             extra_args: Vec::new(),
@@ -707,6 +710,29 @@ fn sanitize_filename(s: &str) -> String {
             }
         })
         .collect()
+}
+
+pub fn log_path_for_serial(serial: &str) -> PathBuf {
+    logs_dir().join(format!("{}.log", sanitize_filename(serial)))
+}
+
+/// Returns true if the device's latest scrcpy log ended with an unexpected device disconnect
+/// (e.g. Xiaomi HyperOS lockscreen unlock reset or brief Wi-Fi drop) rather than the user
+/// manually closing the scrcpy window.
+pub fn last_session_disconnected_unexpectedly(serial: &str) -> bool {
+    let Ok(content) = fs::read_to_string(log_path_for_serial(serial)) else {
+        return false;
+    };
+    content.lines().rev().take(12).any(|line| {
+        let trimmed = line.trim();
+        trimmed.contains("WARN: Device disconnected")
+            || trimmed.contains("ERROR: Server connection failed")
+            || trimmed.contains("ERROR: Capture/encoding error")
+            || trimmed.contains("ERROR: Connection refused")
+            || trimmed.contains("ERROR: Could not")
+            || trimmed.contains("ERROR: Demuxer")
+            || trimmed.contains("device offline")
+    })
 }
 
 fn now_unix() -> u64 {

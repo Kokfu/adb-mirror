@@ -3,12 +3,13 @@
 use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_keyevent, capture_screenshot,
-    enable_wireless_adb, find_adb, find_scrcpy, forget_wifi_host, list_devices, load_config,
-    open_screenshots_folder, save_config, set_device_alias, start_all, start_mirror, stop_all,
-    stop_mirror, DeviceInfo, MirrorOptions, Transport,
+    enable_wireless_adb, find_adb, find_scrcpy, forget_wifi_host,
+    last_session_disconnected_unexpectedly, list_devices, load_config, open_screenshots_folder,
+    save_config, set_device_alias, start_all, start_mirror, stop_all, stop_mirror, DeviceInfo,
+    MirrorOptions, Transport,
 };
 use eframe::egui;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,6 +17,11 @@ use std::time::{Duration, Instant};
 enum WorkerCmd {
     Refresh,
     Start {
+        serial: String,
+        label: String,
+        opts: MirrorOptions,
+    },
+    Reconnect {
         serial: String,
         label: String,
         opts: MirrorOptions,
@@ -62,6 +68,8 @@ struct MirrorApp {
     evt_rx: Receiver<WorkerEvent>,
     sync_ctrl: SyncController,
     sync_excluded: HashSet<String>,
+    wanted_mirrors: HashSet<String>,
+    reconnect_state: HashMap<String, (Instant, u8)>,
     devices: Vec<DeviceInfo>,
     last_error: Option<String>,
     toast: Option<Toast>,
@@ -113,6 +121,29 @@ impl MirrorApp {
                             Err(e) => WorkerEvent::Toast {
                                 ok: false,
                                 message: e,
+                            },
+                        };
+                        let _ = evt_tx.send(ev);
+                        emit_refresh(&evt_tx);
+                    }
+                    WorkerCmd::Reconnect {
+                        serial,
+                        label,
+                        opts,
+                    } => {
+                        // Let HyperOS/Android finish resetting ADB after lockscreen unlock
+                        thread::sleep(Duration::from_millis(1200));
+                        if serial.contains(':') {
+                            let _ = adb_connect(&serial);
+                        }
+                        let ev = match start_mirror(&serial, Some(&label), &opts, true) {
+                            Ok(r) => WorkerEvent::Toast {
+                                ok: true,
+                                message: format!("Reconnected {label} (PID {})", r.pid.unwrap_or(0)),
+                            },
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: format!("Reconnect failed for {label}: {e}"),
                             },
                         };
                         let _ = evt_tx.send(ev);
@@ -289,6 +320,8 @@ impl MirrorApp {
             evt_rx,
             sync_ctrl: SyncController::new(),
             sync_excluded: HashSet::new(),
+            wanted_mirrors: HashSet::new(),
+            reconnect_state: HashMap::new(),
             devices: Vec::new(),
             last_error: None,
             toast: None,
@@ -308,6 +341,29 @@ impl MirrorApp {
     }
 
     fn send(&mut self, cmd: WorkerCmd) {
+        match &cmd {
+            WorkerCmd::Start { serial, .. } => {
+                self.wanted_mirrors.insert(serial.clone());
+                self.reconnect_state.remove(serial);
+            }
+            WorkerCmd::StartAll { .. } => {
+                for d in &self.devices {
+                    if d.online {
+                        self.wanted_mirrors.insert(d.serial.clone());
+                        self.reconnect_state.remove(&d.serial);
+                    }
+                }
+            }
+            WorkerCmd::Stop(serial) => {
+                self.wanted_mirrors.remove(serial);
+                self.reconnect_state.remove(serial);
+            }
+            WorkerCmd::StopAll => {
+                self.wanted_mirrors.clear();
+                self.reconnect_state.clear();
+            }
+            _ => {}
+        }
         let _ = self.cmd_tx.send(cmd);
     }
 
@@ -361,8 +417,75 @@ impl MirrorApp {
                     match devices {
                         Ok(list) => {
                             self.last_error = None;
+                            // Track any sessions already active (e.g. started via CLI or previous run)
+                            for d in &list {
+                                if d.mirroring {
+                                    self.wanted_mirrors.insert(d.serial.clone());
+                                    // Reset retry count once stably mirrored for >6s
+                                    if let Some((last_t, _)) = self.reconnect_state.get(&d.serial) {
+                                        if last_t.elapsed() >= Duration::from_secs(6) {
+                                            self.reconnect_state.remove(&d.serial);
+                                        }
+                                    }
+                                }
+                            }
                             self.devices = list;
                             self.push_sync_targets();
+
+                            // Smart Auto-Reconnect: if a mirrored device dropped unexpectedly
+                            // (e.g. Xiaomi HyperOS lockscreen unlock reset) while still online,
+                            // reopen it automatically. Manual window closes (X) stay closed.
+                            if self.options.auto_reconnect {
+                                let mut to_reconnect: Vec<(String, String, u8)> = Vec::new();
+                                let mut drop_wanted: Vec<String> = Vec::new();
+                                for d in &self.devices {
+                                    if d.online
+                                        && !d.mirroring
+                                        && self.wanted_mirrors.contains(&d.serial)
+                                    {
+                                        if last_session_disconnected_unexpectedly(&d.serial) {
+                                            let (cooled_down, attempts) = self
+                                                .reconnect_state
+                                                .get(&d.serial)
+                                                .map(|(t, c)| {
+                                                    (t.elapsed() >= Duration::from_secs(4), *c)
+                                                })
+                                                .unwrap_or((true, 0));
+                                            if attempts >= 3 {
+                                                drop_wanted.push(d.serial.clone());
+                                            } else if cooled_down {
+                                                to_reconnect.push((
+                                                    d.serial.clone(),
+                                                    d.display_name(),
+                                                    attempts + 1,
+                                                ));
+                                            }
+                                        } else {
+                                            // User closed the scrcpy window manually with X
+                                            drop_wanted.push(d.serial.clone());
+                                        }
+                                    }
+                                }
+                                for s in drop_wanted {
+                                    self.wanted_mirrors.remove(&s);
+                                    self.reconnect_state.remove(&s);
+                                }
+                                for (serial, label, attempt) in to_reconnect {
+                                    self.reconnect_state
+                                        .insert(serial.clone(), (Instant::now(), attempt));
+                                    self.set_toast(
+                                        true,
+                                        format!("Auto-reconnecting {label} (attempt {attempt}/3)..."),
+                                    );
+                                    let opts = self.options.clone();
+                                    let _ = self.cmd_tx.send(WorkerCmd::Reconnect {
+                                        serial,
+                                        label,
+                                        opts,
+                                    });
+                                }
+                            }
+
                             if self.options.auto_mirror_on_launch && !self.auto_mirrored_once {
                                 self.auto_mirrored_once = true;
                                 let has_unmirrored_online =
@@ -895,6 +1018,15 @@ impl eframe::App for MirrorApp {
                                     )
                                     .on_hover_text(
                                         "Automatically caps Wi-Fi streams to 1024px, 4 Mbps, no audio for low latency",
+                                    )
+                                    .changed();
+                                changed |= ui
+                                    .checkbox(
+                                        &mut self.options.auto_reconnect,
+                                        "Auto-reconnect on disconnect",
+                                    )
+                                    .on_hover_text(
+                                        "Automatically re-opens mirrors dropped by Xiaomi HyperOS lockscreen unlock or brief Wi-Fi drops (manual window closes stay closed)",
                                     )
                                     .changed();
                                 changed |= ui

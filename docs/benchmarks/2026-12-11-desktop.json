@@ -43,5 +43,23 @@
     "adb_mirror_alias_shims_bytes": 795648,
     "total_installed_exe_bytes": 6035456,
     "note": "adb-mirror.exe and adb-mirror-gui.exe are small compatibility shims that start MirrorPilot with the same arguments."
+  },
+  "after_rename_rerun": {
+    "binaries": "target/release/mirrorpilot.exe + mirrorpilot-gui.exe (step-3 names), same method",
+    "cpu_load_percent_during_run": "85-96 (other programs busy), so timings are not representative",
+    "gui_idle_private_bytes_mib": {
+      "median": 42.43,
+      "min": 41.41,
+      "max": 45.8
+    },
+    "gui_warm_process_to_responsive_window_ms": {
+      "median": 1576.63,
+      "min": 868.83,
+      "max": 2289.22
+    },
+    "cli_warm_process_to_exit_ms": {
+      "median": 88.54
+    },
+    "note": "Memory matches the quiet-machine run. Startup time should be re-measured on an idle PC before release; until then the 248 ms figure is from commit d5c589b."
   }
 }

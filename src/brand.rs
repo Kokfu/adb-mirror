@@ -1,28 +1,42 @@
-//! Single source of truth for product identity, plus the one-time, non-destructive
+//! Single source of truth for product identity (MirrorPilot, formerly ADB Mirror), plus the one-time, non-destructive
 //! migration of user data from the legacy `ADB Mirror` product.
 //!
 //! Every user-visible name, executable name, data-directory name and MCP identity is
 //! defined here so that a rename is a change to this file only. The legacy values are
-//! kept so that existing installs keep working (see `DROIDPILOT_MASTER_PLAN.md`, §Migration).
+//! kept so that existing installs keep working (see `DROIDPILOT_MASTER_PLAN.md`, decision D5).
+//!
+//! **Compatibility rule for the first MirrorPilot release:** the data folder
+//! (`%LOCALAPPDATA%\adb-mirror`), the screenshots folder and the GUI single-instance mutex
+//! deliberately keep their legacy values, so `adb-mirror` and `mirrorpilot` share one
+//! config, one pause state and one running cockpit. `migrate_legacy_data` is kept, tested,
+//! for a later release that moves the folder; nothing calls it yet.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Human-facing product name (window titles, shortcuts, docs).
-pub const PRODUCT_NAME: &str = "DroidPilot";
+pub const PRODUCT_NAME: &str = "MirrorPilot";
 /// One-line positioning used in `--help`, About and the README.
 pub const TAGLINE: &str = "Mirror. Control. Automate.";
 /// CLI binary / command name.
-pub const CLI_NAME: &str = "droidpilot";
+pub const CLI_NAME: &str = "mirrorpilot";
 /// GUI binary name (without `.exe`).
-pub const GUI_NAME: &str = "droidpilot-gui";
+pub const GUI_NAME: &str = "mirrorpilot-gui";
 /// Identity reported in the MCP `initialize` handshake and used as the suggested
 /// `mcpServers` key in client configs.
-pub const MCP_SERVER_NAME: &str = "droidpilot";
+pub const MCP_SERVER_NAME: &str = "mirrorpilot";
 /// Folder under `%LOCALAPPDATA%` that holds config, sessions, automations and logs.
-pub const DATA_DIR_NAME: &str = "DroidPilot";
-/// Folder under `Pictures` for screenshots.
-pub const SCREENSHOTS_DIR_NAME: &str = "DroidPilot";
+/// Unchanged from ADB Mirror for the first release (no move, no copy).
+pub const DATA_DIR_NAME: &str = legacy::DATA_DIR_NAME;
+/// Folder name a future release may move data into (via `migrate_legacy_data`).
+pub const FUTURE_DATA_DIR_NAME: &str = "MirrorPilot";
+/// Folder under `Pictures` for screenshots. Unchanged so existing shots stay in one place.
+pub const SCREENSHOTS_DIR_NAME: &str = legacy::SCREENSHOTS_DIR_NAME;
+/// Named mutex guarding the single GUI instance, shared by `mirrorpilot-gui` and
+/// `adb-mirror-gui` so the two launchers never run two cockpits at once.
+pub const GUI_MUTEX_NAME: &str = legacy::GUI_MUTEX_NAME;
+/// Repository slug (docs, `--version`, About).
+pub const REPO_URL: &str = "https://github.com/Kokfu/adb-mirror";
 
 /// Pre-rebrand identity. Kept for migration and the deprecated `adb-mirror` alias.
 pub mod legacy {
@@ -31,6 +45,8 @@ pub mod legacy {
     pub const GUI_NAME: &str = "adb-mirror-gui";
     pub const MCP_SERVER_NAME: &str = "adb-mirror";
     pub const DATA_DIR_NAME: &str = "adb-mirror";
+    pub const GUI_MUTEX_NAME: &str = "Local\\ADB_Mirror_GUI_SingleInstance";
+    pub const SCREENSHOTS_DIR_NAME: &str = "ADB Mirror";
 }
 
 /// User state files that are copied from the legacy data directory.
@@ -105,9 +121,22 @@ pub fn local_app_data_root() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// Legacy `%LOCALAPPDATA%\adb-mirror` folder (may not exist).
+pub fn legacy_data_dir() -> PathBuf {
+    local_app_data_root().join(legacy::DATA_DIR_NAME)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_release_shares_state_with_legacy_install() {
+        assert_eq!(DATA_DIR_NAME, "adb-mirror");
+        assert_eq!(SCREENSHOTS_DIR_NAME, "ADB Mirror");
+        assert_eq!(GUI_MUTEX_NAME, "Local\\ADB_Mirror_GUI_SingleInstance");
+        assert_eq!(legacy::CLI_NAME, "adb-mirror");
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -125,9 +154,9 @@ mod tests {
     #[test]
     fn fresh_install_has_nothing_to_migrate() {
         let root = scratch("fresh");
-        let out = migrate_legacy_data(&root.join("adb-mirror"), &root.join("DroidPilot")).unwrap();
+        let out = migrate_legacy_data(&root.join("adb-mirror"), &root.join("MirrorPilot")).unwrap();
         assert_eq!(out, MigrationOutcome::NothingToMigrate);
-        assert!(!root.join("DroidPilot").exists());
+        assert!(!root.join("MirrorPilot").exists());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -135,7 +164,7 @@ mod tests {
     fn copies_state_once_and_leaves_legacy_untouched() {
         let root = scratch("copy");
         let old = root.join("adb-mirror");
-        let new = root.join("DroidPilot");
+        let new = root.join("MirrorPilot");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("config.json"), br#"{"device_notes":{"x":"dpapi:00ff"}}"#).unwrap();
         fs::write(old.join("automations.json"), b"[]").unwrap();
@@ -170,7 +199,7 @@ mod tests {
     fn never_overwrites_existing_new_state() {
         let root = scratch("keep");
         let old = root.join("adb-mirror");
-        let new = root.join("DroidPilot");
+        let new = root.join("MirrorPilot");
         fs::create_dir_all(&old).unwrap();
         fs::create_dir_all(&new).unwrap();
         fs::write(old.join("config.json"), b"old").unwrap();
@@ -184,7 +213,7 @@ mod tests {
     fn carries_over_human_takeover_pause() {
         let root = scratch("pause");
         let old = root.join("adb-mirror");
-        let new = root.join("DroidPilot");
+        let new = root.join("MirrorPilot");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("agent_pause.json"), br#"{"paused":true,"reason":"GUI"}"#).unwrap();
         migrate_legacy_data(&old, &new).unwrap();

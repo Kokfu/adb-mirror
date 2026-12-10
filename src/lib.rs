@@ -184,11 +184,11 @@ pub struct StatusReport {
 
 pub fn app_data_dir() -> PathBuf {
     if let Ok(local) = env::var("LOCALAPPDATA") {
-        let dir = PathBuf::from(local).join("adb-mirror");
+        let dir = PathBuf::from(local).join(brand::DATA_DIR_NAME);
         let _ = fs::create_dir_all(&dir);
         return dir;
     }
-    let dir = env::temp_dir().join("adb-mirror");
+    let dir = env::temp_dir().join(brand::DATA_DIR_NAME);
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -201,7 +201,7 @@ pub fn logs_dir() -> PathBuf {
 
 pub fn screenshots_dir() -> PathBuf {
     let base = env::var("USERPROFILE")
-        .map(|u| PathBuf::from(u).join("Pictures").join("ADB Mirror"))
+        .map(|u| PathBuf::from(u).join("Pictures").join(brand::SCREENSHOTS_DIR_NAME))
         .unwrap_or_else(|_| app_data_dir().join("screenshots"));
     let _ = fs::create_dir_all(&base);
     base
@@ -2607,18 +2607,22 @@ pub fn acquire_single_instance_or_focus() -> bool {
         FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
 
-    let mutex_name: Vec<u16> = "Local\\ADB_Mirror_GUI_SingleInstance\0"
-        .encode_utf16()
-        .collect();
-    let title: Vec<u16> = "ADB Mirror\0".encode_utf16().collect();
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    // One mutex for both launchers (`mirrorpilot-gui` and `adb-mirror-gui`).
+    let mutex_name = wide(brand::GUI_MUTEX_NAME);
 
     unsafe {
         let handle = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
         if !handle.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-            if !hwnd.is_null() {
-                ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
+            // The running cockpit may be a new (MirrorPilot) or an old (ADB Mirror) build.
+            for title in [brand::PRODUCT_NAME, brand::legacy::PRODUCT_NAME] {
+                let title = wide(title);
+                let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+                if !hwnd.is_null() {
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                    break;
+                }
             }
             return false;
         }

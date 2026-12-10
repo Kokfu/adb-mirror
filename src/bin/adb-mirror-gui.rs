@@ -1,11 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
-    adb_connect, adb_disconnect, capture_screenshot, enable_wireless_adb, find_adb, find_scrcpy,
-    list_devices, load_config, save_config, start_all, start_mirror, stop_all, stop_mirror,
-    DeviceInfo, MirrorOptions, Transport,
+    adb_connect, adb_disconnect, adb_pair, broadcast_keyevent, capture_screenshot,
+    enable_wireless_adb, find_adb, find_scrcpy, forget_wifi_host, list_devices, load_config,
+    open_screenshots_folder, save_config, set_device_alias, start_all, start_mirror, stop_all,
+    stop_mirror, DeviceInfo, MirrorOptions, Transport,
 };
 use eframe::egui;
+use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,21 +17,30 @@ enum WorkerCmd {
     Refresh,
     Start {
         serial: String,
-        model: Option<String>,
+        label: String,
         opts: MirrorOptions,
     },
     StartAll(MirrorOptions),
     Stop(String),
     StopAll,
     Connect(String),
+    Pair {
+        address: String,
+        code: String,
+    },
     Disconnect(String),
     EnableWireless(String),
     Screenshot(String),
+    BroadcastKey {
+        serials: Vec<String>,
+        keycode: String,
+    },
 }
 
 enum WorkerEvent {
     Devices {
         devices: Result<Vec<DeviceInfo>, String>,
+        saved_wifi_hosts: Vec<String>,
     },
     Toast {
         ok: bool,
@@ -45,13 +57,19 @@ struct Toast {
 struct MirrorApp {
     cmd_tx: Sender<WorkerCmd>,
     evt_rx: Receiver<WorkerEvent>,
+    sync_ctrl: SyncController,
+    sync_excluded: HashSet<String>,
     devices: Vec<DeviceInfo>,
     last_error: Option<String>,
     toast: Option<Toast>,
     options: MirrorOptions,
     wifi_input: String,
+    show_pair_bar: bool,
+    pair_addr_input: String,
+    pair_code_input: String,
+    editing_serial: Option<String>,
+    editing_name: String,
     show_settings: bool,
-    busy: bool,
     last_poll: Instant,
     auto_mirrored_once: bool,
     adb_ready: bool,
@@ -67,28 +85,35 @@ impl MirrorApp {
         let ctx = cc.egui_ctx.clone();
 
         thread::spawn(move || {
+            let emit_refresh = |tx: &Sender<WorkerEvent>| {
+                let devices = list_devices();
+                let saved_wifi_hosts = load_config().saved_wifi_hosts;
+                let _ = tx.send(WorkerEvent::Devices {
+                    devices,
+                    saved_wifi_hosts,
+                });
+            };
+
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
-                    WorkerCmd::Refresh => {
-                        let devices = list_devices();
-                        let _ = evt_tx.send(WorkerEvent::Devices { devices });
-                    }
+                    WorkerCmd::Refresh => emit_refresh(&evt_tx),
                     WorkerCmd::Start {
                         serial,
-                        model,
+                        label,
                         opts,
                     } => {
-                        let ev = match start_mirror(&serial, model.as_deref(), &opts, false) {
+                        let ev = match start_mirror(&serial, Some(&label), &opts, false) {
                             Ok(r) => WorkerEvent::Toast {
                                 ok: true,
                                 message: r.message,
                             },
-                            Err(e) => WorkerEvent::Toast { ok: false, message: e },
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
                         };
                         let _ = evt_tx.send(ev);
-                        let _ = evt_tx.send(WorkerEvent::Devices {
-                            devices: list_devices(),
-                        });
+                        emit_refresh(&evt_tx);
                     }
                     WorkerCmd::StartAll(opts) => {
                         let ev = match start_all(&opts, false) {
@@ -114,12 +139,13 @@ impl MirrorApp {
                                     }
                                 }
                             }
-                            Err(e) => WorkerEvent::Toast { ok: false, message: e },
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
                         };
                         let _ = evt_tx.send(ev);
-                        let _ = evt_tx.send(WorkerEvent::Devices {
-                            devices: list_devices(),
-                        });
+                        emit_refresh(&evt_tx);
                     }
                     WorkerCmd::Stop(serial) => {
                         let ev = match stop_mirror(&serial) {
@@ -127,12 +153,13 @@ impl MirrorApp {
                                 ok: true,
                                 message: r.message,
                             },
-                            Err(e) => WorkerEvent::Toast { ok: false, message: e },
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
                         };
                         let _ = evt_tx.send(ev);
-                        let _ = evt_tx.send(WorkerEvent::Devices {
-                            devices: list_devices(),
-                        });
+                        emit_refresh(&evt_tx);
                     }
                     WorkerCmd::StopAll => {
                         let ev = match stop_all() {
@@ -147,12 +174,13 @@ impl MirrorApp {
                                     },
                                 }
                             }
-                            Err(e) => WorkerEvent::Toast { ok: false, message: e },
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
                         };
                         let _ = evt_tx.send(ev);
-                        let _ = evt_tx.send(WorkerEvent::Devices {
-                            devices: list_devices(),
-                        });
+                        emit_refresh(&evt_tx);
                     }
                     WorkerCmd::Connect(addr) => {
                         let ev = match adb_connect(&addr) {
@@ -160,12 +188,27 @@ impl MirrorApp {
                                 ok: true,
                                 message: msg,
                             },
-                            Err(e) => WorkerEvent::Toast { ok: false, message: e },
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
                         };
                         let _ = evt_tx.send(ev);
-                        let _ = evt_tx.send(WorkerEvent::Devices {
-                            devices: list_devices(),
-                        });
+                        emit_refresh(&evt_tx);
+                    }
+                    WorkerCmd::Pair { address, code } => {
+                        let ev = match adb_pair(&address, &code) {
+                            Ok(msg) => WorkerEvent::Toast {
+                                ok: true,
+                                message: msg,
+                            },
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
+                        };
+                        let _ = evt_tx.send(ev);
+                        emit_refresh(&evt_tx);
                     }
                     WorkerCmd::Disconnect(addr) => {
                         let ev = match adb_disconnect(Some(&addr)) {
@@ -173,33 +216,60 @@ impl MirrorApp {
                                 ok: true,
                                 message: msg,
                             },
-                            Err(e) => WorkerEvent::Toast { ok: false, message: e },
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
                         };
                         let _ = evt_tx.send(ev);
-                        let _ = evt_tx.send(WorkerEvent::Devices {
-                            devices: list_devices(),
-                        });
+                        emit_refresh(&evt_tx);
                     }
                     WorkerCmd::EnableWireless(serial) => {
                         let ev = match enable_wireless_adb(&serial, 5555) {
                             Ok(target) => WorkerEvent::Toast {
                                 ok: true,
-                                message: format!("Wireless ADB ready at {target}"),
+                                message: format!("Wireless ADB ready at {target} — you can unplug USB"),
                             },
-                            Err(e) => WorkerEvent::Toast { ok: false, message: e },
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
                         };
                         let _ = evt_tx.send(ev);
-                        let _ = evt_tx.send(WorkerEvent::Devices {
-                            devices: list_devices(),
-                        });
+                        emit_refresh(&evt_tx);
                     }
                     WorkerCmd::Screenshot(serial) => {
                         let ev = match capture_screenshot(&serial, None) {
-                            Ok(path) => WorkerEvent::Toast {
-                                ok: true,
-                                message: format!("Saved screenshot: {}", path.display()),
+                            Ok(path) => {
+                                let fname = path
+                                    .file_name()
+                                    .map(|f| f.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| path.display().to_string());
+                                WorkerEvent::Toast {
+                                    ok: true,
+                                    message: format!("Screenshot saved: {fname}"),
+                                }
+                            }
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
                             },
-                            Err(e) => WorkerEvent::Toast { ok: false, message: e },
+                        };
+                        let _ = evt_tx.send(ev);
+                    }
+                    WorkerCmd::BroadcastKey { serials, keycode } => {
+                        let ev = match broadcast_keyevent(&serials, &keycode) {
+                            Ok(results) => {
+                                let ok_cnt = results.iter().filter(|r| r.ok).count();
+                                WorkerEvent::Toast {
+                                    ok: ok_cnt == results.len(),
+                                    message: format!("Sent {keycode} to {ok_cnt}/{} device(s)", results.len()),
+                                }
+                            }
+                            Err(e) => WorkerEvent::Toast {
+                                ok: false,
+                                message: e,
+                            },
                         };
                         let _ = evt_tx.send(ev);
                     }
@@ -214,13 +284,19 @@ impl MirrorApp {
         Self {
             cmd_tx,
             evt_rx,
+            sync_ctrl: SyncController::new(),
+            sync_excluded: HashSet::new(),
             devices: Vec::new(),
             last_error: None,
             toast: None,
             options,
             wifi_input: String::new(),
+            show_pair_bar: false,
+            pair_addr_input: String::new(),
+            pair_code_input: String::new(),
+            editing_serial: None,
+            editing_name: String::new(),
             show_settings: false,
-            busy: true,
             last_poll: Instant::now(),
             auto_mirrored_once: false,
             adb_ready: find_adb().is_some(),
@@ -229,7 +305,6 @@ impl MirrorApp {
     }
 
     fn send(&mut self, cmd: WorkerCmd) {
-        self.busy = true;
         let _ = self.cmd_tx.send(cmd);
     }
 
@@ -237,15 +312,54 @@ impl MirrorApp {
         let _ = save_config(&self.options);
     }
 
+    fn set_toast(&mut self, ok: bool, message: impl Into<String>) {
+        self.toast = Some(Toast {
+            ok,
+            message: message.into(),
+            created: Instant::now(),
+        });
+    }
+
+    fn push_sync_targets(&self) {
+        let targets: Vec<SyncTarget> = self
+            .devices
+            .iter()
+            .filter(|d| d.online && d.mirroring && !self.sync_excluded.contains(&d.serial))
+            .filter_map(|d| {
+                let pid = d.mirror_pid?;
+                let (w, h) = d.screen_size.unwrap_or((1080, 2340));
+                Some(SyncTarget {
+                    serial: d.serial.clone(),
+                    pid,
+                    width: w,
+                    height: h,
+                })
+            })
+            .collect();
+        self.sync_ctrl.update_targets(targets);
+    }
+
+    fn synced_online_serials(&self) -> Vec<String> {
+        self.devices
+            .iter()
+            .filter(|d| d.online && !self.sync_excluded.contains(&d.serial))
+            .map(|d| d.serial.clone())
+            .collect()
+    }
+
     fn poll_events(&mut self) {
         while let Ok(evt) = self.evt_rx.try_recv() {
             match evt {
-                WorkerEvent::Devices { devices } => {
-                    self.busy = false;
+                WorkerEvent::Devices {
+                    devices,
+                    saved_wifi_hosts,
+                } => {
+                    self.options.saved_wifi_hosts = saved_wifi_hosts;
                     match devices {
                         Ok(list) => {
                             self.last_error = None;
                             self.devices = list;
+                            self.push_sync_targets();
                             if self.options.auto_mirror_on_launch && !self.auto_mirrored_once {
                                 self.auto_mirrored_once = true;
                                 let has_unmirrored_online =
@@ -262,11 +376,7 @@ impl MirrorApp {
                     }
                 }
                 WorkerEvent::Toast { ok, message } => {
-                    self.toast = Some(Toast {
-                        ok,
-                        message,
-                        created: Instant::now(),
-                    });
+                    self.set_toast(ok, message);
                 }
             }
         }
@@ -277,14 +387,12 @@ impl eframe::App for MirrorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events();
 
-        // Auto-refresh devices every 2 seconds without blocking UI
         if self.last_poll.elapsed() >= Duration::from_secs(2) {
             self.last_poll = Instant::now();
             let _ = self.cmd_tx.send(WorkerCmd::Refresh);
         }
-        ctx.request_repaint_after(Duration::from_millis(800));
+        ctx.request_repaint_after(Duration::from_millis(600));
 
-        // Expire old success toasts after 6 seconds
         if let Some(ref t) = self.toast {
             if t.ok && t.created.elapsed() >= Duration::from_secs(6) {
                 self.toast = None;
@@ -293,13 +401,19 @@ impl eframe::App for MirrorApp {
 
         let online_count = self.devices.iter().filter(|d| d.online).count();
         let mirroring_count = self.devices.iter().filter(|d| d.mirroring).count();
+        let synced_mirrored_count = self
+            .devices
+            .iter()
+            .filter(|d| d.online && d.mirroring && !self.sync_excluded.contains(&d.serial))
+            .count();
+        let sync_on = self.sync_ctrl.is_enabled();
 
         // Top Header Bar
         egui::TopBottomPanel::top("header")
             .frame(
                 egui::Frame::NONE
                     .fill(egui::Color32::from_rgb(20, 23, 30))
-                    .inner_margin(egui::Margin::symmetric(16, 12)),
+                    .inner_margin(egui::Margin::symmetric(16, 11)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -327,10 +441,8 @@ impl eframe::App for MirrorApp {
                         };
                         if ui
                             .add(
-                                egui::Button::new(
-                                    egui::RichText::new(gear_label).size(12.5),
-                                )
-                                .corner_radius(6.0),
+                                egui::Button::new(egui::RichText::new(gear_label).size(12.0))
+                                    .corner_radius(6.0),
                             )
                             .clicked()
                         {
@@ -339,7 +451,21 @@ impl eframe::App for MirrorApp {
 
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Refresh").size(12.5))
+                                egui::Button::new(egui::RichText::new("Shots Folder").size(12.0))
+                                    .corner_radius(6.0),
+                            )
+                            .on_hover_text("Open Pictures\\ADB Mirror in File Explorer")
+                            .clicked()
+                        {
+                            match open_screenshots_folder() {
+                                Ok(p) => self.set_toast(true, format!("Opened {}", p.display())),
+                                Err(e) => self.set_toast(false, e),
+                            }
+                        }
+
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("Refresh").size(12.0))
                                     .corner_radius(6.0),
                             )
                             .clicked()
@@ -350,7 +476,7 @@ impl eframe::App for MirrorApp {
                         if mirroring_count > 0 {
                             let stop_btn = egui::Button::new(
                                 egui::RichText::new("Stop All")
-                                    .size(12.5)
+                                    .size(12.0)
                                     .strong()
                                     .color(egui::Color32::WHITE),
                             )
@@ -363,7 +489,7 @@ impl eframe::App for MirrorApp {
 
                         let mirror_all_btn = egui::Button::new(
                             egui::RichText::new("Mirror All")
-                                .size(12.5)
+                                .size(12.0)
                                 .strong()
                                 .color(egui::Color32::WHITE),
                         )
@@ -384,7 +510,7 @@ impl eframe::App for MirrorApp {
                 });
             });
 
-        // Bottom Bar: Wireless Connect + Toast
+        // Bottom Bar: Wireless Connect + Pair + Saved Hosts + Toast
         egui::TopBottomPanel::bottom("footer")
             .frame(
                 egui::Frame::NONE
@@ -392,6 +518,62 @@ impl eframe::App for MirrorApp {
                     .inner_margin(egui::Margin::symmetric(16, 10)),
             )
             .show(ctx, |ui| {
+                // Saved Wi-Fi Hosts quick-reconnect pills
+                if !self.options.saved_wifi_hosts.is_empty() {
+                    let saved = self.options.saved_wifi_hosts.clone();
+                    let mut reconnect_host: Option<String> = None;
+                    let mut remove_host: Option<String> = None;
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new("Saved Wi-Fi:")
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                        );
+                        for host in &saved {
+                            let label = self
+                                .options
+                                .device_aliases
+                                .get(host)
+                                .map(|a| format!("{a} ({host})"))
+                                .unwrap_or_else(|| host.clone());
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new(&label).size(11.0))
+                                        .corner_radius(4.0),
+                                )
+                                .on_hover_text("Click to reconnect via Wi-Fi ADB")
+                                .clicked()
+                            {
+                                reconnect_host = Some(host.clone());
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("x")
+                                            .size(10.0)
+                                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text("Forget saved host")
+                                .clicked()
+                            {
+                                remove_host = Some(host.clone());
+                            }
+                        }
+                    });
+
+                    if let Some(h) = reconnect_host {
+                        self.send(WorkerCmd::Connect(h));
+                    }
+                    if let Some(h) = remove_host {
+                        forget_wifi_host(&h);
+                        self.options.saved_wifi_hosts.retain(|x| x != &h);
+                    }
+                    ui.add_space(5.0);
+                }
+
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("Wi-Fi ADB:")
@@ -401,13 +583,13 @@ impl eframe::App for MirrorApp {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.wifi_input)
                             .hint_text("192.168.1.50:5555")
-                            .desired_width(ui.available_width() - 88.0),
+                            .desired_width((ui.available_width() - 146.0).max(120.0)),
                     );
                     let enter_pressed =
                         resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let connect_clicked = ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Connect").size(12.5))
+                            egui::Button::new(egui::RichText::new("Connect").size(12.0))
                                 .fill(egui::Color32::from_rgb(37, 99, 235))
                                 .corner_radius(6.0),
                         )
@@ -417,7 +599,52 @@ impl eframe::App for MirrorApp {
                         let addr = self.wifi_input.trim().to_string();
                         self.send(WorkerCmd::Connect(addr));
                     }
+
+                    let pair_lbl = if self.show_pair_bar { "Pair ▲" } else { "Pair" };
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(pair_lbl).size(12.0))
+                                .corner_radius(6.0),
+                        )
+                        .on_hover_text("Android 11+ Wireless Debugging pairing (IP:port + 6-digit code)")
+                        .clicked()
+                    {
+                        self.show_pair_bar = !self.show_pair_bar;
+                    }
                 });
+
+                if self.show_pair_bar {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Pair:")
+                                .size(11.5)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.pair_addr_input)
+                                .hint_text("IP:pair_port")
+                                .desired_width(165.0),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.pair_code_input)
+                                .hint_text("6-digit code")
+                                .desired_width(105.0),
+                        );
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("Pair Now").size(12.0))
+                                    .fill(egui::Color32::from_rgb(124, 58, 237))
+                                    .corner_radius(6.0),
+                            )
+                            .clicked()
+                        {
+                            let address = self.pair_addr_input.trim().to_string();
+                            let code = self.pair_code_input.trim().to_string();
+                            self.send(WorkerCmd::Pair { address, code });
+                        }
+                    });
+                }
 
                 if let Some(ref toast) = self.toast {
                     ui.add_space(6.0);
@@ -448,7 +675,7 @@ impl eframe::App for MirrorApp {
             .frame(
                 egui::Frame::NONE
                     .fill(egui::Color32::from_rgb(15, 17, 23))
-                    .inner_margin(egui::Margin::symmetric(16, 12)),
+                    .inner_margin(egui::Margin::symmetric(16, 10)),
             )
             .show(ctx, |ui| {
                 // Missing tool warnings
@@ -473,12 +700,130 @@ impl eframe::App for MirrorApp {
                     ui.add_space(8.0);
                 }
 
+                // Multi-Device Sync Control Bar
+                let sync_bg = if sync_on {
+                    egui::Color32::from_rgb(32, 26, 58)
+                } else {
+                    egui::Color32::from_rgb(22, 26, 36)
+                };
+                let sync_border = if sync_on {
+                    egui::Color32::from_rgb(139, 92, 246)
+                } else {
+                    egui::Color32::from_rgb(44, 52, 68)
+                };
+
+                egui::Frame::NONE
+                    .fill(sync_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, sync_border))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let toggle_text = if sync_on {
+                                format!(
+                                    "Sync Control: ON ({synced_mirrored_count} mirrored · {} actions)",
+                                    self.sync_ctrl.synced_action_count()
+                                )
+                            } else {
+                                "Sync Control: OFF".to_string()
+                            };
+                            let toggle_fill = if sync_on {
+                                egui::Color32::from_rgb(124, 58, 237)
+                            } else {
+                                egui::Color32::from_rgb(45, 55, 72)
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(toggle_text)
+                                            .size(12.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(toggle_fill)
+                                    .corner_radius(6.0),
+                                )
+                                .on_hover_text(
+                                    "When ON, clicks, swipes, scrolls, and typing inside ANY synced scrcpy window replicate to all other synced devices",
+                                )
+                                .clicked()
+                            {
+                                let next = !sync_on;
+                                self.push_sync_targets();
+                                self.sync_ctrl.set_enabled(next);
+                                if next {
+                                    self.set_toast(
+                                        true,
+                                        format!(
+                                            "Sync Control ON — click/swipe inside any mirrored window to control {synced_mirrored_count} synced device(s)"
+                                        ),
+                                    );
+                                } else {
+                                    self.set_toast(true, "Sync Control OFF");
+                                }
+                            }
+
+                            // Quick 1-click broadcast buttons for all checked online devices
+                            let targets = self.synced_online_serials();
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    for (lbl, keycode) in [
+                                        ("Wake", "KEYCODE_WAKEUP"),
+                                        ("Recents", "KEYCODE_APP_SWITCH"),
+                                        ("Home", "KEYCODE_HOME"),
+                                        ("Back", "KEYCODE_BACK"),
+                                    ] {
+                                        if ui
+                                            .add_enabled(
+                                                !targets.is_empty(),
+                                                egui::Button::new(
+                                                    egui::RichText::new(lbl).size(11.0),
+                                                )
+                                                .corner_radius(5.0),
+                                            )
+                                            .on_hover_text(format!(
+                                                "Send {lbl} to all {} checked online device(s)",
+                                                targets.len()
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.send(WorkerCmd::BroadcastKey {
+                                                serials: targets.clone(),
+                                                keycode: keycode.to_string(),
+                                            });
+                                        }
+                                    }
+                                },
+                            );
+                        });
+
+                        if sync_on {
+                            ui.add_space(4.0);
+                            let hint = if synced_mirrored_count < 2 {
+                                "Mirror at least 2 checked devices to broadcast clicks/swipes/keys between their windows."
+                            } else {
+                                "Active: click, drag/swipe, right-click (Back), middle-click (Home), scroll, or type in ANY synced scrcpy window."
+                            };
+                            ui.label(
+                                egui::RichText::new(hint)
+                                    .size(11.0)
+                                    .color(egui::Color32::from_rgb(196, 181, 253)),
+                            );
+                        }
+                    });
+                ui.add_space(8.0);
+
                 // Collapsible Settings Panel
                 if self.show_settings {
                     let mut changed = false;
                     egui::Frame::NONE
                         .fill(egui::Color32::from_rgb(24, 28, 38))
-                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(44, 52, 68)))
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            egui::Color32::from_rgb(44, 52, 68),
+                        ))
                         .corner_radius(8.0)
                         .inner_margin(12.0)
                         .show(ui, |ui| {
@@ -505,6 +850,21 @@ impl eframe::App for MirrorApp {
                                     .changed();
                                 changed |= ui
                                     .checkbox(&mut self.options.borderless, "Borderless")
+                                    .changed();
+                                changed |= ui
+                                    .checkbox(&mut self.options.keyboard_uhid, "HID keyboard")
+                                    .on_hover_text(
+                                        "Uses --keyboard=uhid (physical hardware keyboard emulation) to help type on lockscreens & secure fields",
+                                    )
+                                    .changed();
+                                changed |= ui
+                                    .checkbox(
+                                        &mut self.options.wifi_optimize,
+                                        "Wi-Fi optimize (1024px · 4M)",
+                                    )
+                                    .on_hover_text(
+                                        "Automatically caps Wi-Fi streams to 1024px, 4 Mbps, no audio for low latency",
+                                    )
                                     .changed();
                                 changed |= ui
                                     .checkbox(
@@ -536,7 +896,11 @@ impl eframe::App for MirrorApp {
                                             (Some(800), "800px"),
                                         ] {
                                             if ui
-                                                .selectable_value(&mut self.options.max_size, val, lbl)
+                                                .selectable_value(
+                                                    &mut self.options.max_size,
+                                                    val,
+                                                    lbl,
+                                                )
                                                 .changed()
                                             {
                                                 changed = true;
@@ -563,7 +927,11 @@ impl eframe::App for MirrorApp {
                                             (Some(30), "30 fps"),
                                         ] {
                                             if ui
-                                                .selectable_value(&mut self.options.max_fps, val, lbl)
+                                                .selectable_value(
+                                                    &mut self.options.max_fps,
+                                                    val,
+                                                    lbl,
+                                                )
                                                 .changed()
                                             {
                                                 changed = true;
@@ -575,7 +943,7 @@ impl eframe::App for MirrorApp {
                     if changed {
                         self.persist_options();
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                 }
 
                 if let Some(ref err) = self.last_error {
@@ -590,7 +958,7 @@ impl eframe::App for MirrorApp {
                 // Device List
                 if self.devices.is_empty() {
                     ui.vertical_centered(|ui| {
-                        ui.add_space(70.0);
+                        ui.add_space(64.0);
                         ui.label(
                             egui::RichText::new("No ADB devices detected")
                                 .size(16.0)
@@ -615,202 +983,338 @@ impl eframe::App for MirrorApp {
                 } else {
                     let devices_snapshot = self.devices.clone();
                     let mut pending_cmd: Option<WorkerCmd> = None;
+                    let mut start_edit: Option<(String, String)> = None;
+                    let mut commit_edit: Option<(String, String)> = None;
+                    let mut cancel_edit = false;
+                    let mut sync_membership_changed = false;
 
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for dev in &devices_snapshot {
-                            if let Some(cmd) =
-                                render_device_card(ui, dev, &self.options, self.scrcpy_ready)
-                            {
-                                pending_cmd = Some(cmd);
-                            }
+                            let is_editing =
+                                self.editing_serial.as_deref() == Some(dev.serial.as_str());
+                            let mut included_in_sync = !self.sync_excluded.contains(&dev.serial);
+
+                            let border_color = if dev.mirroring && sync_on && included_in_sync {
+                                egui::Color32::from_rgb(139, 92, 246)
+                            } else if dev.mirroring {
+                                egui::Color32::from_rgb(16, 185, 129)
+                            } else if dev.online {
+                                egui::Color32::from_rgb(48, 58, 78)
+                            } else {
+                                egui::Color32::from_rgb(66, 52, 42)
+                            };
+
+                            egui::Frame::NONE
+                                .fill(egui::Color32::from_rgb(24, 28, 38))
+                                .stroke(egui::Stroke::new(1.0_f32, border_color))
+                                .corner_radius(10.0)
+                                .inner_margin(12.0)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        // Left: sync checkbox + info
+                                        ui.vertical(|ui| {
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .checkbox(&mut included_in_sync, "")
+                                                    .on_hover_text("Include this device in Sync Control & broadcast keys")
+                                                    .changed()
+                                                {
+                                                    if included_in_sync {
+                                                        self.sync_excluded.remove(&dev.serial);
+                                                    } else {
+                                                        self.sync_excluded.insert(dev.serial.clone());
+                                                    }
+                                                    sync_membership_changed = true;
+                                                }
+
+                                                let (dot_color, status_text) = if dev.mirroring {
+                                                    (egui::Color32::from_rgb(34, 197, 94), "MIRRORING")
+                                                } else if dev.online {
+                                                    (egui::Color32::from_rgb(56, 189, 248), "ONLINE")
+                                                } else if dev.state == "unauthorized" {
+                                                    (egui::Color32::from_rgb(245, 158, 11), "UNAUTHORIZED")
+                                                } else {
+                                                    (egui::Color32::from_rgb(148, 163, 184), "OFFLINE")
+                                                };
+
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(9.0, 9.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter()
+                                                    .circle_filled(rect.center(), 4.5, dot_color);
+
+                                                if is_editing {
+                                                    let resp = ui.add(
+                                                        egui::TextEdit::singleline(&mut self.editing_name)
+                                                            .hint_text("Custom phone name...")
+                                                            .desired_width(155.0),
+                                                    );
+                                                    let enter = resp.lost_focus()
+                                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                                    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                                    if ui.small_button("Save").clicked() || enter {
+                                                        commit_edit = Some((
+                                                            dev.serial.clone(),
+                                                            self.editing_name.clone(),
+                                                        ));
+                                                    }
+                                                    if ui.small_button("Cancel").clicked() || esc {
+                                                        cancel_edit = true;
+                                                    }
+                                                } else {
+                                                    ui.label(
+                                                        egui::RichText::new(dev.display_name())
+                                                            .size(14.5)
+                                                            .strong()
+                                                            .color(egui::Color32::from_rgb(241, 245, 249)),
+                                                    );
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("Rename")
+                                                                    .size(10.5)
+                                                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                            )
+                                                            .corner_radius(4.0),
+                                                        )
+                                                        .on_hover_text("Edit custom nickname for this phone")
+                                                        .clicked()
+                                                    {
+                                                        start_edit = Some((
+                                                            dev.serial.clone(),
+                                                            dev.alias
+                                                                .clone()
+                                                                .unwrap_or_else(|| dev.display_name()),
+                                                        ));
+                                                    }
+                                                    badge(ui, status_text, dot_color);
+                                                }
+                                            });
+
+                                            ui.add_space(4.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(&dev.serial)
+                                                        .monospace()
+                                                        .size(11.0)
+                                                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                                if dev.alias.is_some() {
+                                                    if let Some(ref m) = dev.model {
+                                                        ui.label(
+                                                            egui::RichText::new(format!("({m})"))
+                                                                .size(11.0)
+                                                                .color(egui::Color32::from_rgb(100, 116, 139)),
+                                                        );
+                                                    }
+                                                }
+                                                badge(
+                                                    ui,
+                                                    dev.transport.label(),
+                                                    egui::Color32::from_rgb(129, 140, 248),
+                                                );
+                                                if let Some(ref ver) = dev.android_version {
+                                                    badge(
+                                                        ui,
+                                                        &format!("Android {ver}"),
+                                                        egui::Color32::from_rgb(148, 163, 184),
+                                                    );
+                                                }
+                                                if let Some((w, h)) = dev.screen_size {
+                                                    ui.label(
+                                                        egui::RichText::new(format!("{w}x{h}"))
+                                                            .size(10.5)
+                                                            .color(egui::Color32::from_rgb(100, 116, 139)),
+                                                    );
+                                                }
+                                                if let Some(pid) = dev.mirror_pid {
+                                                    ui.label(
+                                                        egui::RichText::new(format!("PID {pid}"))
+                                                            .size(10.5)
+                                                            .color(egui::Color32::from_rgb(100, 116, 139)),
+                                                    );
+                                                }
+                                            });
+
+                                            if dev.state == "unauthorized" {
+                                                ui.add_space(3.0);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Tap 'Allow USB debugging' on the phone screen.",
+                                                    )
+                                                    .size(11.5)
+                                                    .color(egui::Color32::from_rgb(251, 191, 36)),
+                                                );
+                                            }
+                                        });
+
+                                        // Right: action buttons
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if dev.mirroring {
+                                                    let stop_btn = egui::Button::new(
+                                                        egui::RichText::new("Stop")
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(egui::Color32::from_rgb(190, 48, 60))
+                                                    .min_size(egui::vec2(64.0, 30.0))
+                                                    .corner_radius(7.0);
+                                                    if ui.add(stop_btn).clicked() {
+                                                        pending_cmd = Some(WorkerCmd::Stop(
+                                                            dev.serial.clone(),
+                                                        ));
+                                                    }
+                                                } else {
+                                                    let start_btn = egui::Button::new(
+                                                        egui::RichText::new("Mirror")
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(if dev.online {
+                                                        egui::Color32::from_rgb(16, 152, 108)
+                                                    } else {
+                                                        egui::Color32::from_rgb(51, 65, 85)
+                                                    })
+                                                    .min_size(egui::vec2(64.0, 30.0))
+                                                    .corner_radius(7.0);
+                                                    if ui
+                                                        .add_enabled(
+                                                            dev.online && self.scrcpy_ready,
+                                                            start_btn,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        pending_cmd = Some(WorkerCmd::Start {
+                                                            serial: dev.serial.clone(),
+                                                            label: dev.display_name(),
+                                                            opts: self.options.clone(),
+                                                        });
+                                                    }
+                                                }
+
+                                                if dev.online {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("Shot")
+                                                                    .size(11.5),
+                                                            )
+                                                            .min_size(egui::vec2(42.0, 30.0))
+                                                            .corner_radius(7.0),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Take PNG screenshot -> Pictures\\ADB Mirror",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        pending_cmd = Some(WorkerCmd::Screenshot(
+                                                            dev.serial.clone(),
+                                                        ));
+                                                    }
+
+                                                    if dev.transport == Transport::Usb {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new("Wi-Fi")
+                                                                        .size(11.5),
+                                                                )
+                                                                .min_size(egui::vec2(44.0, 30.0))
+                                                                .corner_radius(7.0),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Enable wireless ADB (tcpip 5555) and connect over Wi-Fi",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            pending_cmd = Some(
+                                                                WorkerCmd::EnableWireless(
+                                                                    dev.serial.clone(),
+                                                                ),
+                                                            );
+                                                        }
+                                                    } else if dev.transport == Transport::Wifi {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new("Drop")
+                                                                        .size(11.5),
+                                                                )
+                                                                .min_size(egui::vec2(42.0, 30.0))
+                                                                .corner_radius(7.0),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Disconnect this Wi-Fi ADB device",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            pending_cmd = Some(
+                                                                WorkerCmd::Disconnect(
+                                                                    dev.serial.clone(),
+                                                                ),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+
                             ui.add_space(8.0);
                         }
                     });
 
+                    if sync_membership_changed {
+                        self.push_sync_targets();
+                    }
+                    if let Some((serial, initial)) = start_edit {
+                        self.editing_serial = Some(serial);
+                        self.editing_name = initial;
+                    }
+                    if let Some((serial, new_name)) = commit_edit {
+                        self.editing_serial = None;
+                        match set_device_alias(&serial, Some(&new_name)) {
+                            Ok(saved) => {
+                                match &saved {
+                                    Some(n) => {
+                                        self.options
+                                            .device_aliases
+                                            .insert(serial.clone(), n.clone());
+                                        self.set_toast(true, format!("Renamed {serial} -> {n}"));
+                                    }
+                                    None => {
+                                        self.options.device_aliases.remove(&serial);
+                                        self.set_toast(
+                                            true,
+                                            format!("Reset custom name for {serial}"),
+                                        );
+                                    }
+                                }
+                                if let Some(d) =
+                                    self.devices.iter_mut().find(|d| d.serial == serial)
+                                {
+                                    d.alias = saved;
+                                }
+                            }
+                            Err(e) => self.set_toast(false, e),
+                        }
+                    }
+                    if cancel_edit {
+                        self.editing_serial = None;
+                    }
                     if let Some(cmd) = pending_cmd {
                         self.send(cmd);
                     }
                 }
             });
     }
-}
-
-fn render_device_card(
-    ui: &mut egui::Ui,
-    dev: &DeviceInfo,
-    opts: &MirrorOptions,
-    scrcpy_ready: bool,
-) -> Option<WorkerCmd> {
-    let mut action = None;
-
-    let border_color = if dev.mirroring {
-        egui::Color32::from_rgb(16, 185, 129)
-    } else if dev.online {
-        egui::Color32::from_rgb(48, 58, 78)
-    } else {
-        egui::Color32::from_rgb(66, 52, 42)
-    };
-
-    egui::Frame::NONE
-        .fill(egui::Color32::from_rgb(24, 28, 38))
-        .stroke(egui::Stroke::new(1.0_f32, border_color))
-        .corner_radius(10.0)
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                // Left side: status + device info
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        let (dot_color, status_text) = if dev.mirroring {
-                            (egui::Color32::from_rgb(34, 197, 94), "MIRRORING")
-                        } else if dev.online {
-                            (egui::Color32::from_rgb(56, 189, 248), "ONLINE")
-                        } else if dev.state == "unauthorized" {
-                            (egui::Color32::from_rgb(245, 158, 11), "UNAUTHORIZED")
-                        } else {
-                            (egui::Color32::from_rgb(148, 163, 184), "OFFLINE")
-                        };
-
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-                        ui.painter()
-                            .circle_filled(rect.center(), 4.5, dot_color);
-
-                        ui.label(
-                            egui::RichText::new(dev.display_name())
-                                .size(14.5)
-                                .strong()
-                                .color(egui::Color32::from_rgb(241, 245, 249)),
-                        );
-
-                        badge(ui, status_text, dot_color);
-                    });
-
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(&dev.serial)
-                                .monospace()
-                                .size(11.5)
-                                .color(egui::Color32::from_rgb(148, 163, 184)),
-                        );
-                        badge(
-                            ui,
-                            dev.transport.label(),
-                            egui::Color32::from_rgb(129, 140, 248),
-                        );
-                        if let Some(ref ver) = dev.android_version {
-                            badge(
-                                ui,
-                                &format!("Android {ver}"),
-                                egui::Color32::from_rgb(148, 163, 184),
-                            );
-                        }
-                        if let Some(pid) = dev.mirror_pid {
-                            ui.label(
-                                egui::RichText::new(format!("PID {pid}"))
-                                    .size(11.0)
-                                    .color(egui::Color32::from_rgb(100, 116, 139)),
-                            );
-                        }
-                    });
-
-                    if dev.state == "unauthorized" {
-                        ui.add_space(3.0);
-                        ui.label(
-                            egui::RichText::new("Tap 'Allow USB debugging' on the phone screen.")
-                                .size(11.5)
-                                .color(egui::Color32::from_rgb(251, 191, 36)),
-                        );
-                    }
-                });
-
-                // Right side: action buttons
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if dev.mirroring {
-                        let stop_btn = egui::Button::new(
-                            egui::RichText::new("Stop")
-                                .size(12.5)
-                                .strong()
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(egui::Color32::from_rgb(190, 48, 60))
-                        .min_size(egui::vec2(68.0, 30.0))
-                        .corner_radius(7.0);
-                        if ui.add(stop_btn).clicked() {
-                            action = Some(WorkerCmd::Stop(dev.serial.clone()));
-                        }
-                    } else {
-                        let start_btn = egui::Button::new(
-                            egui::RichText::new("Mirror")
-                                .size(12.5)
-                                .strong()
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(if dev.online {
-                            egui::Color32::from_rgb(16, 152, 108)
-                        } else {
-                            egui::Color32::from_rgb(51, 65, 85)
-                        })
-                        .min_size(egui::vec2(68.0, 30.0))
-                        .corner_radius(7.0);
-                        if ui
-                            .add_enabled(dev.online && scrcpy_ready, start_btn)
-                            .clicked()
-                        {
-                            action = Some(WorkerCmd::Start {
-                                serial: dev.serial.clone(),
-                                model: dev.model.clone(),
-                                opts: opts.clone(),
-                            });
-                        }
-                    }
-
-                    if dev.online {
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("Shot").size(11.5))
-                                    .min_size(egui::vec2(44.0, 30.0))
-                                    .corner_radius(7.0),
-                            )
-                            .on_hover_text("Save PNG screenshot to Pictures\\ADB Mirror")
-                            .clicked()
-                        {
-                            action = Some(WorkerCmd::Screenshot(dev.serial.clone()));
-                        }
-
-                        if dev.transport == Transport::Usb {
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("Wi-Fi").size(11.5))
-                                        .min_size(egui::vec2(46.0, 30.0))
-                                        .corner_radius(7.0),
-                                )
-                                .on_hover_text("Switch this USB device to Wi-Fi ADB (tcpip 5555)")
-                                .clicked()
-                            {
-                                action = Some(WorkerCmd::EnableWireless(dev.serial.clone()));
-                            }
-                        } else if dev.transport == Transport::Wifi {
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("Drop").size(11.5))
-                                        .min_size(egui::vec2(44.0, 30.0))
-                                        .corner_radius(7.0),
-                                )
-                                .on_hover_text("Disconnect this Wi-Fi ADB device")
-                                .clicked()
-                            {
-                                action = Some(WorkerCmd::Disconnect(dev.serial.clone()));
-                            }
-                        }
-                    }
-                });
-            });
-        });
-
-    action
 }
 
 fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
@@ -846,7 +1350,6 @@ fn make_app_icon() -> egui::IconData {
             let is_home_dot = (14..=17).contains(&x) && (27..=28).contains(&y);
 
             if in_screen {
-                // Emerald-teal screen gradient
                 rgba[idx] = 16;
                 rgba[idx + 1] = (140 + (y * 3).min(75)) as u8;
                 rgba[idx + 2] = (120 + (x * 4).min(90)) as u8;
@@ -875,8 +1378,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ADB Mirror")
-            .with_inner_size([560.0, 520.0])
-            .with_min_inner_size([460.0, 360.0])
+            .with_inner_size([620.0, 560.0])
+            .with_min_inner_size([520.0, 400.0])
             .with_icon(make_app_icon()),
         ..Default::default()
     };

@@ -1,18 +1,18 @@
 # ADB Mirror — User & Agent Guide
 
-**ADB Mirror** is a lightweight, native Rust desktop app and CLI wrapper for `scrcpy` + `adb`. It lets you mirror and control one or many Android devices concurrently with one click — and exposes a clean JSON CLI so AI agents can control the exact same sessions.
+**ADB Mirror** is a lightweight, native Rust desktop app and CLI wrapper for `scrcpy` + `adb`. It lets you mirror and control one or many Android devices concurrently with one click, synchronize mouse/keyboard actions across multiple mirrored screens (**Sync Control**), and exposes a structured JSON CLI so AI agents can control the exact same sessions.
 
 ---
 
 ## 1. Quick Start (No Commands Needed)
 
-1. Plug in your Android phone via USB (with **USB Debugging** enabled in Developer Options).
+1. Plug in your Android phone(s) via USB (with **USB Debugging** enabled in Developer Options).
 2. Double-click **`ADB Mirror`** on your **Desktop** (or search **ADB Mirror** in the Windows Start Menu).
-3. Your device appears automatically (the list refreshes every 2 seconds).
-4. Click **`Mirror`** on a single device — or **`Mirror All`** to open all connected devices side-by-side at once.
+3. Connected devices appear automatically (auto-refreshes every 2 seconds).
+4. Click **`Mirror`** on one device — or **`Mirror All`** to open all connected devices side-by-side at once.
 
 > **Tip — Instant 1-Click Auto-Mirror:**  
-> Click **`Options ▼`** in the top right and check **`Auto-mirror on launch`**. Next time you double-click the Desktop shortcut, every online device starts mirroring immediately with zero extra clicks.
+> Click **`Options ▼`** → check **`Auto-mirror on launch`**. Next time you double-click the Desktop shortcut, every online device starts mirroring immediately.
 
 ---
 
@@ -21,43 +21,67 @@
 ### Header Bar
 | Control | What it does |
 | :--- | :--- |
-| **`Mirror All`** | Starts concurrent `scrcpy` windows for every online device not already mirrored, automatically staggered so windows don't overlap. |
+| **`Mirror All`** | Starts concurrent `scrcpy` windows for every online device not already mirrored, staggered so windows don't overlap. |
 | **`Stop All`** | Cleanly closes all active `scrcpy` mirror windows started by `adb-mirror`. |
 | **`Refresh`** | Forces an immediate `adb devices -l` refresh (also runs automatically every 2s). |
+| **`Shots Folder`** | Opens your saved screenshots directory (`%USERPROFILE%\Pictures\ADB Mirror\`) directly in File Explorer. |
 | **`Options ▼`** | Expands saved mirror settings (persisted automatically to `%LOCALAPPDATA%\adb-mirror\config.json`). |
 
-### Device Card Buttons
-| Button | Availability | What it does |
-| :--- | :--- | :--- |
-| **`Mirror` / `Stop`** | Online devices | Starts or stops mirroring for that specific device. Active devices show a green **`MIRRORING`** badge and PID. |
-| **`Shot`** | Online devices | Captures an instant PNG screenshot to `%USERPROFILE%\Pictures\ADB Mirror\`. |
-| **`Wi-Fi`** | USB devices | Enables `adb tcpip 5555`, detects the phone's Wi-Fi IP, and connects wirelessly so you can unplug the USB cable. |
-| **`Drop`** | Wi-Fi devices | Disconnects that wireless ADB device (`adb disconnect`). |
-
-### Mirror Options (`Options ▼`)
-- **Stay awake** — Keeps USB-connected devices awake while mirroring.
-- **Always on top** — Keeps mirrored phone windows floating above other apps.
-- **Turn screen off** — Turns off the phone's physical screen while mirroring to save battery/OLED wear.
-- **Mute audio** — Disables audio forwarding (`--no-audio`). *(Note: `scrcpy` audio forwarding requires Android 11+; Android 10 and older automatically mirror video-only.)*
-- **Borderless** — Hides the Windows title bar on mirrored phone windows.
-- **Auto-mirror on launch** — Automatically mirrors all online devices when you open `ADB Mirror`.
-- **Max size** — Caps the longest video edge (`Native`, `1280px`, `1024px`, `800px`) for even lower latency over Wi-Fi.
-- **FPS** — Caps frame rate (`Default`, `60 fps`, `30 fps`).
+### Device Card Controls
+| Control | What it does |
+| :--- | :--- |
+| **Checkbox (left)** | Includes/excludes this device in **Sync Control** and the quick broadcast buttons (`Back`, `Home`, `Recents`, `Wake`). All devices are checked by default. |
+| **`Rename`** | Edit a custom nickname for the phone (e.g. `Test Phone 1`). Press **Enter** to save (empty name resets to the device model). Used on the card, in `scrcpy` window titles, and in CLI JSON output. |
+| **`Mirror` / `Stop`** | Starts or stops mirroring for that device. Active mirrors display a green **`MIRRORING`** badge and PID. |
+| **`Shot`** | Captures an instant PNG screenshot to `%USERPROFILE%\Pictures\ADB Mirror\`. Click **`Shots Folder`** in the header to view them. |
+| **`Wi-Fi`** | *(USB devices)* Enables `adb tcpip 5555`, detects the phone's Wi-Fi IP, connects wirelessly, and copies your custom nickname to the Wi-Fi entry so you can unplug USB. |
+| **`Drop`** | *(Wi-Fi devices)* Disconnects that wireless ADB device. |
 
 ---
 
-## 3. Running Multiple Devices Concurrently
+## 3. Sync Control — Apply the Same Action Across Multiple Devices Simultaneously
 
-- Connect as many USB devices, Wi-Fi devices, and Android emulators as you want.
-- Click **`Mirror All`** (or click **`Mirror`** on each device card individually).
-- Each device launches in its own independent `scrcpy` window titled **`<Model> [<serial>]`** at a staggered screen offset so you can see and interact with them simultaneously.
-- Closing the **ADB Mirror** control window does **not** close your active mirrored phone windows. Reopening **ADB Mirror** later automatically detects and tracks those running `scrcpy` sessions.
+When mirroring 2, 3, or more phones concurrently, you can control all of them at once:
+
+1. Mirror your devices (click **`Mirror All`** or **`Mirror`** on each).
+2. Make sure the **checkbox** on each device you want to control together is ticked (checked by default).
+3. Click **`Sync Control: OFF`** in the Sync Bar so it turns purple (**`Sync Control: ON`**).
+4. Now interact with **ANY** of the synced `scrcpy` windows — every action replicates in real time to all other synced devices:
+   - **Left-click** → Tap at the same relative position (works for both same-size and different-resolution screens, portrait or landscape)
+   - **Click & hold** → Long press
+   - **Click & drag** → Swipe / scroll
+   - **Right-click** → Back (`KEYCODE_BACK`)
+   - **Middle-click** → Home (`KEYCODE_HOME`)
+   - **Mouse wheel** → Vertical scroll up/down
+   - **Keyboard typing** → Types text and navigation keys (`Enter`, `Backspace`, `Tab`, `Space`, arrow keys, `Esc`)
+5. Use the quick broadcast buttons on the right of the Sync Bar (**`Back`**, **`Home`**, **`Recents`**, **`Wake`**) for instant 1-click actions across all checked devices.
+6. Click **`Sync Control: ON`** again to turn it **OFF** and control each phone independently.
 
 ---
 
-## 4. Useful `scrcpy` Shortcuts Inside Any Mirrored Window
+## 4. Why Lockscreen Passwords Show a Black Screen (and How to Handle It)
 
-Once a phone screen window is open, you can control it with mouse & keyboard:
+- **Why the screen turns black**: Android sets the OS-level **`FLAG_SECURE`** flag on lockscreen PIN/password screens (and banking/DRM apps). Android's compositor intentionally blocks `scrcpy` and `adb screencap` from capturing `FLAG_SECURE` windows so screen-capture software cannot read passwords. This is enforced by Android itself (and cannot be bypassed without root).
+- **Why typing your PIN may be blocked on some phones (especially Huawei EMUI / Xiaomi MIUI / Oppo)**:
+  1. Many OEMs block injected software keyboard/touch events on secure screens unless you enable extra Developer Options such as **"USB debugging (Security settings)"** or **"Allow ADB debugging in charge-only mode"**.
+  2. **Built-in workaround — HID Keyboard Mode**: Open **`Options ▼`** and enable **`HID keyboard`** (`--keyboard=uhid`). This makes `scrcpy` emulate a real physical USB/Bluetooth hardware keyboard on Android, which lets you type your PIN + press **Enter** even when the screen is black or software keyboard injection is blocked.
+  3. **Best setup for test phones**: Keep **Stay awake** enabled (checked by default in `ADB Mirror`), or set Screen Lock to **Swipe / None** on dedicated test devices so they don't re-lock during sessions.
+
+---
+
+## 5. How to Get the Best Wi-Fi Performance & Reliability
+
+1. **Built-in Wi-Fi Auto-Optimize (ON by default)**: In **`Options ▼`**, **`Wi-Fi optimize (1024px · 4M)`** automatically caps Wi-Fi streams to `1024px`, `4 Mbps`, and disables audio over Wi-Fi — cutting Wi-Fi bandwidth by ~60% so even 3+ wireless phones stay smooth with low latency.
+2. **Saved Wi-Fi Quick Reconnect**: Every Wi-Fi host you connect to is saved in the **`Saved Wi-Fi:`** bar at the bottom of the app — click its pill anytime to reconnect without retyping the IP.
+3. **1-Click USB → Wi-Fi**: Plug in once via USB, click **`Wi-Fi`** on the device card, wait for the green toast, and unplug.
+4. **Android 11+ Wireless Pairing (No USB Cable Needed)**: Click **`Pair`** at the bottom right, enter the pairing `IP:port` and 6-digit code from **Developer Options → Wireless Debugging → Pair device with pairing code**, click **`Pair Now`**, then connect to the main Wireless Debugging `IP:port`.
+5. **Network tips**:
+   - Connect PC + phones to **5 GHz Wi-Fi** (avoid crowded 2.4 GHz).
+   - For the lowest possible wireless latency (~15–25ms), turn on **Windows Mobile Hotspot (5 GHz)** on your PC and connect your test phones directly to it.
+
+---
+
+## 6. Useful `scrcpy` Shortcuts Inside Any Mirrored Window
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -70,134 +94,78 @@ Once a phone screen window is open, you can control it with mouse & keyboard:
 | **`Alt + P`** | Power button |
 | **`Alt + S`** | App switcher (Recents) |
 | **`Alt + N`** | Expand notification panel |
-| **`Alt + Up / Down`** | Volume Up / Down |
 | **`Ctrl + C` / `Ctrl + V`** | Copy / Paste between PC and Android |
 | **Drag & drop `.apk`** | Installs the APK onto the phone |
 | **Drag & drop any file** | Pushes the file to `/sdcard/Download/` |
 
 ---
 
-## 5. Wireless Mirroring (No USB Cable)
+## 7. Using `adb-mirror` with AI Agents & Scripts
 
-### Method A: 1-Click USB-to-Wi-Fi (Easiest)
-1. Connect your PC and Android phone to the **same Wi-Fi network**.
-2. Plug the phone in via USB once.
-3. Click **`Wi-Fi`** on the device card.
-4. Wait ~1 second for the green toast (`Wireless ADB ready at 192.168.x.x:5555`).
-5. Unplug the USB cable and click **`Mirror`** on the new `Wi-Fi` device card.
+**Any AI agent that can run shell commands** (Antigravity, Claude Code, Codex, Cursor, Windsurf, Gemini CLI, or Python scripts) can use `adb-mirror` immediately. It is on your User `PATH`, shares live session state with the GUI, supports **`--json`** on every subcommand, and never blocks when starting mirrors.
 
-### Method B: Manual IP Connect
-1. In the bottom **`Wi-Fi ADB:`** bar, type `192.168.1.50:5555` (or just `192.168.1.50` — port `5555` is added automatically).
-2. Press **Enter** or click **`Connect`**.
-
----
-
-## 6. Using `adb-mirror` with AI Agents & Scripts
-
-`adb-mirror.exe` is installed on your `PATH` and shares the exact same live session state (`%LOCALAPPDATA%\adb-mirror\sessions.json`) with the GUI. Every command supports **`--json`** for structured machine-readable output, and **`start`** runs detached so it never blocks an agent.
-
-### Command Reference
+### CLI Command Reference
 
 ```powershell
-# 1. Discover connected devices (serial, model, transport, android_version, mirroring, mirror_pid)
+# Discover devices (serial, alias, model, transport, android_version, screen_size, mirroring, mirror_pid)
 adb-mirror list --json
 
-# 2. Full system & session status (includes adb/scrcpy paths and active sessions)
+# Full status (adb/scrcpy paths, screenshots_dir, devices, active mirror sessions)
 adb-mirror status --json
 
-# 3. Start mirroring ALL online devices concurrently (non-blocking)
+# Mirror ALL online devices concurrently (non-blocking)
 adb-mirror start --all --json
 
-# 4. Start mirroring specific device(s) with options
-adb-mirror start K7ENW19708002130 --always-on-top --max-size 1280 --max-fps 60 --json
+# Mirror specific device(s) with options
+adb-mirror start K7ENW19708002130 --always-on-top --keyboard-uhid --max-size 1280 --max-fps 60 --json
 
-# 5. Force-restart mirroring on a device
-adb-mirror start K7ENW19708002130 --force --json
-
-# 6. Stop one device or stop all active mirror sessions
+# Stop one device or all active mirrors
 adb-mirror stop K7ENW19708002130 --json
 adb-mirror stop --all --json
 
-# 7. Switch a USB phone to Wi-Fi ADB or connect/disconnect manually
+# Rename a device (or --clear to reset)
+adb-mirror rename K7ENW19708002130 "Huawei Test 1" --json
+adb-mirror rename K7ENW19708002130 --clear --json
+
+# Wireless ADB helpers
 adb-mirror wireless K7ENW19708002130 --port 5555 --json
+adb-mirror pair 192.168.1.50:37123 123456 --json
 adb-mirror connect 192.168.1.50:5555 --json
 adb-mirror disconnect 192.168.1.50:5555 --json
 
-# 8. Capture a fast PNG screenshot (serial optional if only 1 device is online)
-adb-mirror screenshot --out screen.png --json
+# Capture PNG screenshot or open screenshots folder
 adb-mirror screenshot K7ENW19708002130 --out screen.png --json
+adb-mirror open-shots --json
 
-# 9. Open the GUI window
+# Broadcast synchronized input concurrently across all online (or selected) devices
+adb-mirror broadcast tap 0.5 0.5 --json
+adb-mirror broadcast swipe 0.5 0.8 0.5 0.2 --ms 250 --json
+adb-mirror broadcast key HOME --json
+adb-mirror broadcast text "hello world" --json
+adb-mirror broadcast tap 0.5 0.5 --serial SERIAL1 --serial SERIAL2 --json
+
+# Launch the GUI window
 adb-mirror gui
 ```
 
-### Example JSON Output (`adb-mirror status --json`)
-
-```json
-{
-  "ok": true,
-  "status": {
-    "adb_path": "...\\platform-tools\\adb.exe",
-    "scrcpy_path": "...\\scrcpy-win64-v4.1\\scrcpy.exe",
-    "devices": [
-      {
-        "serial": "K7ENW19708002130",
-        "state": "device",
-        "online": true,
-        "model": "STK L22",
-        "transport": "usb",
-        "android_version": "10",
-        "mirroring": true,
-        "mirror_pid": 16548
-      }
-    ],
-    "sessions": [
-      {
-        "serial": "K7ENW19708002130",
-        "model": "STK L22",
-        "pid": 16548,
-        "window_title": "STK L22 [K7ENW19708002130]",
-        "log_path": "C:\\Users\\kokfu\\AppData\\Local\\adb-mirror\\logs\\K7ENW19708002130.log"
-      }
-    ]
-  }
-}
-```
-
-### Prompting an AI Agent to Use It
-You can tell any agent (Antigravity, Claude Code, Codex, etc.):
-> *"Use `adb-mirror status --json` to check connected Android devices, `adb-mirror start --all --json` to mirror them, and `adb-mirror screenshot <serial> --out screen.png --json` to inspect the screen."*
+### Giving Other AI Agents Instructions (e.g., `CLAUDE.md` / `.cursorrules`)
+Antigravity automatically discovers the installed global skill at `C:\Users\kokfu\.agents\skills\adb-mirror\SKILL.md`. For other agents, you can paste:
+> *Use `adb-mirror` (on PATH) with `--json` to manage connected Android devices: `adb-mirror status --json`, `adb-mirror start --all --json`, `adb-mirror stop --all --json`, `adb-mirror screenshot <serial> --out screen.png --json`, and `adb-mirror broadcast tap|swipe|key|text ... --json`.*
 
 ---
 
-## 7. Building & Re-installing After Code Changes
-
-Prerequisites:
-- [Rust (`rustup`)](https://rustup.rs/) with `stable-x86_64-pc-windows-gnu` (or MSVC)
-- `adb` (Android Platform Tools) and `scrcpy` (`winget install Genymobile.scrcpy Google.PlatformTools`)
+## 8. Building & Re-installing After Code Changes
 
 ```powershell
-# Compile optimized release binaries
 cargo build --release
-
-# Install binaries to %LOCALAPPDATA%\adb-mirror, update Desktop/Start Menu shortcuts & User PATH
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
----
-
-## 8. File Locations & Troubleshooting
-
+### File Locations
 | What | Location |
 | :--- | :--- |
 | Installed binaries & icon | `%LOCALAPPDATA%\adb-mirror\` |
-| Saved options | `%LOCALAPPDATA%\adb-mirror\config.json` |
-| Active session tracker | `%LOCALAPPDATA%\adb-mirror\sessions.json` |
+| Saved options, aliases & Wi-Fi hosts | `%LOCALAPPDATA%\adb-mirror\config.json` |
+| Live mirror session tracker | `%LOCALAPPDATA%\adb-mirror\sessions.json` |
 | Per-device `scrcpy` logs | `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log` |
 | Default screenshots | `%USERPROFILE%\Pictures\ADB Mirror\` |
-
-### Common Issues
-- **Device shows `UNAUTHORIZED`**: Unlock your phone and tap **Allow USB debugging** (check *Always allow from this computer*).
-- **Device doesn't appear**: Confirm **Developer Options → USB Debugging** is enabled, try another USB data cable (some cables are charge-only), or run `adb kill-server; adb start-server`.
-- **Mirror closes immediately**: Open `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log` to see the exact `scrcpy` output.
-- **`adb-mirror` not recognized in terminal**: Close and reopen your terminal window so Windows reloads your updated User `PATH`.

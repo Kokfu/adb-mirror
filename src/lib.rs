@@ -1,3 +1,5 @@
+pub mod sync;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
@@ -12,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -37,18 +39,25 @@ pub struct DeviceInfo {
     pub serial: String,
     pub state: String,
     pub online: bool,
+    pub alias: Option<String>,
     pub model: Option<String>,
     pub product: Option<String>,
     pub device_name: Option<String>,
     pub transport_id: Option<String>,
     pub transport: Transport,
     pub android_version: Option<String>,
+    pub screen_size: Option<(u32, u32)>,
     pub mirroring: bool,
     pub mirror_pid: Option<u32>,
 }
 
 impl DeviceInfo {
     pub fn display_name(&self) -> String {
+        if let Some(ref a) = self.alias {
+            if !a.trim().is_empty() {
+                return a.trim().to_string();
+            }
+        }
         if let Some(ref m) = self.model {
             if !m.is_empty() {
                 return m.clone();
@@ -56,6 +65,10 @@ impl DeviceInfo {
         }
         self.serial.clone()
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +83,14 @@ pub struct MirrorOptions {
     pub bit_rate: Option<String>,
     #[serde(default)]
     pub auto_mirror_on_launch: bool,
+    #[serde(default)]
+    pub keyboard_uhid: bool,
+    #[serde(default = "default_true")]
+    pub wifi_optimize: bool,
+    #[serde(default)]
+    pub device_aliases: HashMap<String, String>,
+    #[serde(default)]
+    pub saved_wifi_hosts: Vec<String>,
     #[serde(default)]
     pub extra_args: Vec<String>,
 }
@@ -86,6 +107,10 @@ impl Default for MirrorOptions {
             max_fps: Some(60),
             bit_rate: None,
             auto_mirror_on_launch: false,
+            keyboard_uhid: false,
+            wifi_optimize: true,
+            device_aliases: HashMap::new(),
+            saved_wifi_hosts: Vec::new(),
             extra_args: Vec::new(),
         }
     }
@@ -125,9 +150,17 @@ pub struct StopResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BroadcastResult {
+    pub serial: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusReport {
     pub adb_path: Option<String>,
     pub scrcpy_path: Option<String>,
+    pub screenshots_dir: String,
     pub devices: Vec<DeviceInfo>,
     pub sessions: Vec<MirrorSession>,
 }
@@ -147,6 +180,33 @@ pub fn logs_dir() -> PathBuf {
     let dir = app_data_dir().join("logs");
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+pub fn screenshots_dir() -> PathBuf {
+    let base = env::var("USERPROFILE")
+        .map(|u| PathBuf::from(u).join("Pictures").join("ADB Mirror"))
+        .unwrap_or_else(|_| app_data_dir().join("screenshots"));
+    let _ = fs::create_dir_all(&base);
+    base
+}
+
+pub fn open_screenshots_folder() -> Result<PathBuf, String> {
+    let dir = screenshots_dir();
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {e}"))?;
+    }
+    Ok(dir)
 }
 
 pub fn config_path() -> PathBuf {
@@ -169,6 +229,47 @@ pub fn save_config(opts: &MirrorOptions) -> Result<(), String> {
     atomic_write(&config_path(), json.as_bytes())
 }
 
+pub fn set_device_alias(serial: &str, alias: Option<&str>) -> Result<Option<String>, String> {
+    let mut cfg = load_config();
+    let cleaned = alias
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match &cleaned {
+        Some(name) => {
+            cfg.device_aliases.insert(serial.to_string(), name.clone());
+        }
+        None => {
+            cfg.device_aliases.remove(serial);
+        }
+    }
+    save_config(&cfg)?;
+    Ok(cleaned)
+}
+
+pub fn remember_wifi_host(addr: &str) {
+    let trimmed = addr.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let normalized = if trimmed.contains(':') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}:5555")
+    };
+    let mut cfg = load_config();
+    if !cfg.saved_wifi_hosts.iter().any(|h| h == &normalized) {
+        cfg.saved_wifi_hosts.insert(0, normalized);
+        cfg.saved_wifi_hosts.truncate(12);
+        let _ = save_config(&cfg);
+    }
+}
+
+pub fn forget_wifi_host(addr: &str) {
+    let mut cfg = load_config();
+    cfg.saved_wifi_hosts.retain(|h| h != addr);
+    let _ = save_config(&cfg);
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -176,7 +277,6 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     if fs::rename(&tmp, path).is_err() {
-        // Fallback if target is briefly locked on Windows
         let _ = fs::remove_file(path);
         fs::rename(&tmp, path).map_err(|e| {
             let _ = fs::remove_file(&tmp);
@@ -186,7 +286,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn new_hidden_command(program: &Path) -> Command {
+pub(crate) fn new_hidden_command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -215,7 +315,10 @@ fn search_winget_packages(prefix: &str, exe_name: &str) -> Option<PathBuf> {
     let entries = fs::read_dir(pkg_root).ok()?;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if !name.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) {
+        if !name
+            .to_ascii_lowercase()
+            .starts_with(&prefix.to_ascii_lowercase())
+        {
             continue;
         }
         let path = entry.path();
@@ -242,7 +345,11 @@ pub fn find_scrcpy() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let exe = if cfg!(windows) { "scrcpy.exe" } else { "scrcpy" };
+    let exe = if cfg!(windows) {
+        "scrcpy.exe"
+    } else {
+        "scrcpy"
+    };
     if let Some(p) = search_in_path(exe) {
         return Some(p);
     }
@@ -269,7 +376,6 @@ pub fn find_adb() -> Option<PathBuf> {
         if let Some(p) = search_winget_packages("Google.PlatformTools", exe) {
             return Some(p);
         }
-        // Fallback: scrcpy bundles adb.exe alongside scrcpy.exe
         if let Some(scrcpy) = find_scrcpy() {
             if let Some(parent) = scrcpy.parent() {
                 let bundled = parent.join(exe);
@@ -331,7 +437,11 @@ fn terminate_scrcpy_pid(pid: u32) -> Result<(), String> {
         return Ok(());
     }
     unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
         if handle.is_null() {
             return Err(format!("Could not open process {pid}"));
         }
@@ -377,24 +487,52 @@ pub fn active_sessions() -> Vec<MirrorSession> {
     list
 }
 
-fn android_version_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+#[derive(Clone, Default)]
+struct CachedDeviceProps {
+    android_version: Option<String>,
+    screen_size: Option<(u32, u32)>,
+}
+
+fn device_props_cache() -> &'static Mutex<HashMap<String, CachedDeviceProps>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedDeviceProps>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn query_android_version(adb: &Path, serial: &str) -> Option<String> {
-    if let Ok(guard) = android_version_cache().lock() {
+fn parse_wm_size(output: &str) -> Option<(u32, u32)> {
+    // Prefer "Override size:" if present, otherwise "Physical size:"
+    let mut physical = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let dims = trimmed.rsplit(':').next()?.trim();
+        let mut parts = dims.split('x');
+        let w = parts.next()?.trim().parse::<u32>().ok();
+        let h = parts.next()?.trim().parse::<u32>().ok();
+        if let (Some(w), Some(h)) = (w, h) {
+            if w > 0 && h > 0 {
+                if trimmed.to_ascii_lowercase().starts_with("override") {
+                    return Some((w, h));
+                }
+                physical = Some((w, h));
+            }
+        }
+    }
+    physical
+}
+
+fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
+    if let Ok(guard) = device_props_cache().lock() {
         if let Some(cached) = guard.get(serial) {
-            return cached.clone();
+            if cached.android_version.is_some() && cached.screen_size.is_some() {
+                return cached.clone();
+            }
         }
     }
 
-    let output = new_hidden_command(adb)
+    let ver_out = new_hidden_command(adb)
         .args(["-s", serial, "shell", "getprop", "ro.build.version.release"])
         .output()
         .ok();
-
-    let version = output.and_then(|out| {
+    let android_version = ver_out.and_then(|out| {
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !s.is_empty() {
@@ -404,10 +542,32 @@ fn query_android_version(adb: &Path, serial: &str) -> Option<String> {
         None
     });
 
-    if let Ok(mut guard) = android_version_cache().lock() {
-        guard.insert(serial.to_string(), version.clone());
+    let wm_out = new_hidden_command(adb)
+        .args(["-s", serial, "shell", "wm", "size"])
+        .output()
+        .ok();
+    let screen_size = wm_out.and_then(|out| {
+        if out.status.success() {
+            parse_wm_size(&String::from_utf8_lossy(&out.stdout))
+        } else {
+            None
+        }
+    });
+
+    let props = CachedDeviceProps {
+        android_version,
+        screen_size,
+    };
+
+    if let Ok(mut guard) = device_props_cache().lock() {
+        guard.insert(serial.to_string(), props.clone());
     }
-    version
+    props
+}
+
+pub fn query_screen_size(serial: &str) -> Option<(u32, u32)> {
+    let adb = find_adb()?;
+    query_device_props(&adb, serial).screen_size
 }
 
 fn infer_transport(serial: &str) -> Transport {
@@ -441,15 +601,13 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
     }
 
     let sessions = load_sessions_pruned().sessions;
+    let aliases = load_config().device_aliases;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut devices = Vec::new();
 
     for raw_line in stdout.lines() {
         let line = raw_line.trim();
-        if line.is_empty()
-            || line.starts_with("List of devices")
-            || line.starts_with('*')
-        {
+        if line.is_empty() || line.starts_with("List of devices") || line.starts_with('*') {
             continue;
         }
         let mut parts = line.split_whitespace();
@@ -482,23 +640,26 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
         let online = state == "device";
         let mirror_pid = sessions.get(&serial).map(|s| s.pid);
         let transport = infer_transport(&serial);
+        let alias = aliases.get(&serial).cloned();
 
         devices.push(DeviceInfo {
             serial,
             state,
             online,
+            alias,
             model,
             product,
             device_name,
             transport_id,
             transport,
             android_version: None,
+            screen_size: None,
             mirroring: mirror_pid.is_some(),
             mirror_pid,
         });
     }
 
-    // Fetch Android versions in parallel for online devices not yet cached
+    // Fetch Android version & screen resolution in parallel for online devices
     let handles: Vec<_> = devices
         .iter()
         .enumerate()
@@ -506,14 +667,15 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
         .map(|(idx, d)| {
             let adb_clone = adb.clone();
             let serial_clone = d.serial.clone();
-            thread::spawn(move || (idx, query_android_version(&adb_clone, &serial_clone)))
+            thread::spawn(move || (idx, query_device_props(&adb_clone, &serial_clone)))
         })
         .collect();
 
     for handle in handles {
-        if let Ok((idx, ver)) = handle.join() {
+        if let Ok((idx, props)) = handle.join() {
             if let Some(dev) = devices.get_mut(idx) {
-                dev.android_version = ver;
+                dev.android_version = props.android_version;
+                dev.screen_size = props.screen_size;
             }
         }
     }
@@ -527,6 +689,7 @@ pub fn get_status() -> Result<StatusReport, String> {
     Ok(StatusReport {
         adb_path: find_adb().map(|p| p.display().to_string()),
         scrcpy_path: find_scrcpy().map(|p| p.display().to_string()),
+        screenshots_dir: screenshots_dir().display().to_string(),
         devices,
         sessions,
     })
@@ -553,7 +716,7 @@ fn now_unix() -> u64 {
 
 pub fn start_mirror(
     serial: &str,
-    model: Option<&str>,
+    display_label: Option<&str>,
     opts: &MirrorOptions,
     force: bool,
 ) -> Result<StartResult, String> {
@@ -583,10 +746,18 @@ pub fn start_mirror(
     let window_x = 64 + (slot % 6) * 58;
     let window_y = 54 + (slot % 6) * 42;
 
-    let title = match model {
-        Some(m) if !m.is_empty() => format!("{m} [{serial}]"),
-        _ => format!("Android [{serial}]"),
+    let alias = opts.device_aliases.get(serial).map(|s| s.as_str());
+    let chosen_name = alias
+        .filter(|s| !s.trim().is_empty())
+        .or(display_label.filter(|s| !s.trim().is_empty()));
+
+    let title = match chosen_name {
+        Some(m) => format!("{m} [{serial}]"),
+        None => format!("Android [{serial}]"),
     };
+
+    let transport = infer_transport(serial);
+    let is_wifi = transport == Transport::Wifi;
 
     let mut args: Vec<String> = vec![
         "-s".to_string(),
@@ -595,7 +766,6 @@ pub fn start_mirror(
         title.clone(),
     ];
 
-    // Stagger windows only if caller didn't override window coordinates in extra_args
     let has_custom_pos = opts
         .extra_args
         .iter()
@@ -610,37 +780,60 @@ pub fn start_mirror(
     if opts.always_on_top {
         args.push("--always-on-top".to_string());
     }
-    if opts.stay_awake && infer_transport(serial) == Transport::Usb {
+    if opts.stay_awake && transport == Transport::Usb {
         args.push("--stay-awake".to_string());
     }
     if opts.turn_screen_off {
         args.push("--turn-screen-off".to_string());
     }
-    if opts.no_audio {
+    if opts.no_audio || (is_wifi && opts.wifi_optimize) {
         args.push("--no-audio".to_string());
     }
     if opts.borderless {
         args.push("--window-borderless".to_string());
     }
-    if let Some(max_size) = opts.max_size {
-        if max_size > 0 {
-            args.push("--max-size".to_string());
-            args.push(max_size.to_string());
-        }
+    if opts.keyboard_uhid {
+        args.push("--keyboard=uhid".to_string());
     }
-    if let Some(max_fps) = opts.max_fps {
-        if max_fps > 0 {
-            args.push("--max-fps".to_string());
-            args.push(max_fps.to_string());
+
+    // Apply Wi-Fi auto-optimization defaults if user hasn't picked a stricter cap
+    let effective_max_size = if is_wifi && opts.wifi_optimize {
+        match opts.max_size {
+            Some(sz) if sz > 0 && sz <= 1024 => Some(sz),
+            _ => Some(1024),
         }
+    } else {
+        opts.max_size.filter(|&sz| sz > 0)
+    };
+    if let Some(max_size) = effective_max_size {
+        args.push("--max-size".to_string());
+        args.push(max_size.to_string());
     }
-    if let Some(ref br) = opts.bit_rate {
-        let trimmed = br.trim();
-        if !trimmed.is_empty() {
-            args.push("--video-bit-rate".to_string());
-            args.push(trimmed.to_string());
-        }
+
+    let effective_fps = opts.max_fps.filter(|&f| f > 0);
+    if let Some(max_fps) = effective_fps {
+        args.push("--max-fps".to_string());
+        args.push(max_fps.to_string());
     }
+
+    let effective_bit_rate = opts
+        .bit_rate
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            if is_wifi && opts.wifi_optimize {
+                Some("4M".to_string())
+            } else {
+                None
+            }
+        });
+    if let Some(br) = effective_bit_rate {
+        args.push("--video-bit-rate".to_string());
+        args.push(br);
+    }
+
     for extra in &opts.extra_args {
         if !extra.trim().is_empty() {
             args.push(extra.clone());
@@ -660,7 +853,6 @@ pub fn start_mirror(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
 
-    // Ensure scrcpy uses the same ADB server we discovered
     if let Some(adb_path) = find_adb() {
         cmd.env("ADB", adb_path);
     }
@@ -670,7 +862,6 @@ pub fn start_mirror(
         .map_err(|e| format!("Failed to launch scrcpy: {e}"))?;
     let pid = child.id();
 
-    // Brief check to catch immediate startup failures (e.g. bad flag or unauthorized device)
     thread::sleep(Duration::from_millis(180));
     if let Ok(Some(exit_status)) = child.try_wait() {
         let log_content = fs::read_to_string(&log_file_path).unwrap_or_default();
@@ -685,7 +876,7 @@ pub fn start_mirror(
 
     let session = MirrorSession {
         serial: serial.to_string(),
-        model: model.map(|s| s.to_string()),
+        model: chosen_name.map(|s| s.to_string()),
         pid,
         started_at_unix: now_unix(),
         window_title: title,
@@ -714,7 +905,8 @@ pub fn start_all(opts: &MirrorOptions, force: bool) -> Result<Vec<StartResult>, 
 
     let mut results = Vec::new();
     for dev in online {
-        match start_mirror(&dev.serial, dev.model.as_deref(), opts, force) {
+        let label = dev.display_name();
+        match start_mirror(&dev.serial, Some(&label), opts, force) {
             Ok(res) => results.push(res),
             Err(err) => results.push(StartResult {
                 serial: dev.serial,
@@ -799,10 +991,40 @@ pub fn adb_connect(address: &str) -> Result<String, String> {
     .to_string();
     let lower = text.to_ascii_lowercase();
     if out.status.success() && (lower.contains("connected") || lower.contains("already connected")) {
+        remember_wifi_host(&normalized);
         Ok(text)
     } else {
         Err(if text.is_empty() {
             format!("Failed to connect to {normalized}")
+        } else {
+            text
+        })
+    }
+}
+
+pub fn adb_pair(address: &str, code: &str) -> Result<String, String> {
+    let addr = address.trim();
+    let pin = code.trim();
+    if addr.is_empty() || pin.is_empty() {
+        return Err("Both ip:port and pairing code are required.".to_string());
+    }
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let out = new_hidden_command(&adb)
+        .args(["pair", addr, pin])
+        .output()
+        .map_err(|e| format!("Failed to run adb pair: {e}"))?;
+    let text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout).trim(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    )
+    .trim()
+    .to_string();
+    if out.status.success() && text.to_ascii_lowercase().contains("successfully paired") {
+        Ok(text)
+    } else {
+        Err(if text.is_empty() {
+            format!("Failed to pair with {addr}")
         } else {
             text
         })
@@ -842,7 +1064,6 @@ pub fn adb_disconnect(address: Option<&str>) -> Result<String, String> {
 pub fn enable_wireless_adb(serial: &str, port: u16) -> Result<String, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
 
-    // Find device Wi-Fi IP first
     let route_out = new_hidden_command(&adb)
         .args(["-s", serial, "shell", "ip", "route"])
         .output()
@@ -857,7 +1078,10 @@ pub fn enable_wireless_adb(serial: &str, port: u16) -> Result<String, String> {
                 .find(|w| w[0] == "src")
                 .map(|w| w[1].to_string())
         })
-        .ok_or_else(|| "Could not detect device Wi-Fi IP. Make sure Wi-Fi is connected on the device.".to_string())?;
+        .ok_or_else(|| {
+            "Could not detect device Wi-Fi IP. Make sure Wi-Fi is connected on the device."
+                .to_string()
+        })?;
 
     let tcpip_out = new_hidden_command(&adb)
         .args(["-s", serial, "tcpip", &port.to_string()])
@@ -875,15 +1099,21 @@ pub fn enable_wireless_adb(serial: &str, port: u16) -> Result<String, String> {
     thread::sleep(Duration::from_millis(900));
     let target = format!("{ip}:{port}");
     adb_connect(&target)?;
+
+    // Copy any custom alias from the USB serial to the new Wi-Fi target if not already aliased
+    let mut cfg = load_config();
+    if let Some(usb_alias) = cfg.device_aliases.get(serial).cloned() {
+        cfg.device_aliases
+            .entry(target.clone())
+            .or_insert(usb_alias);
+        let _ = save_config(&cfg);
+    }
+
     Ok(target)
 }
 
 pub fn default_screenshot_path(serial: &str) -> PathBuf {
-    let base = env::var("USERPROFILE")
-        .map(|u| PathBuf::from(u).join("Pictures").join("ADB Mirror"))
-        .unwrap_or_else(|_| app_data_dir().join("screenshots"));
-    let _ = fs::create_dir_all(&base);
-    base.join(format!("{}_{}.png", sanitize_filename(serial), now_unix()))
+    screenshots_dir().join(format!("{}_{}.png", sanitize_filename(serial), now_unix()))
 }
 
 pub fn capture_screenshot(serial: &str, out_path: Option<&Path>) -> Result<PathBuf, String> {
@@ -912,6 +1142,142 @@ pub fn capture_screenshot(serial: &str, out_path: Option<&Path>) -> Result<PathB
 
     fs::write(&target, &out.stdout).map_err(|e| format!("Failed to save screenshot: {e}"))?;
     Ok(target)
+}
+
+pub fn escape_adb_input_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for ch in text.chars() {
+        match ch {
+            ' ' => out.push_str("%s"),
+            '\\' | '"' | '\'' | '&' | ';' | '(' | ')' | '<' | '>' | '|' | '$' | '`' | '*'
+            | '?' | '[' | ']' | '{' | '}' | '#' | '~' | '!' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn broadcast_shell_input(
+    serials: &[String],
+    command_per_device: impl Fn(&str) -> String + Sync,
+) -> Result<Vec<BroadcastResult>, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let mut results = Vec::with_capacity(serials.len());
+
+    thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|serial| {
+                let adb_ref = &adb;
+                let cmd_str = command_per_device(serial);
+                scope.spawn(move || {
+                    let out = new_hidden_command(adb_ref)
+                        .args(["-s", serial, "shell", &cmd_str])
+                        .output();
+                    match out {
+                        Ok(o) if o.status.success() => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: true,
+                            message: format!("Sent '{cmd_str}' to {serial}"),
+                        },
+                        Ok(o) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                        },
+                        Err(e) => BroadcastResult {
+                            serial: serial.clone(),
+                            ok: false,
+                            message: e.to_string(),
+                        },
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            if let Ok(r) = h.join() {
+                results.push(r);
+            }
+        }
+    });
+
+    Ok(results)
+}
+
+pub fn map_normalized_coords(
+    width: u32,
+    height: u32,
+    nx: f32,
+    ny: f32,
+    landscape: bool,
+) -> (u32, u32) {
+    let (w, h) = if landscape {
+        (width.max(height), width.min(height))
+    } else {
+        (width.min(height), width.max(height))
+    };
+    let x = (nx.clamp(0.0, 1.0) * w as f32).round() as u32;
+    let y = (ny.clamp(0.0, 1.0) * h as f32).round() as u32;
+    (x.min(w.saturating_sub(1)), y.min(h.saturating_sub(1)))
+}
+
+pub fn broadcast_tap_normalized(
+    serials: &[String],
+    nx: f32,
+    ny: f32,
+    landscape: bool,
+) -> Result<Vec<BroadcastResult>, String> {
+    let sizes: HashMap<String, (u32, u32)> = serials
+        .iter()
+        .map(|s| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340))))
+        .collect();
+    broadcast_shell_input(serials, |serial| {
+        let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
+        let (x, y) = map_normalized_coords(w, h, nx, ny, landscape);
+        format!("input tap {x} {y}")
+    })
+}
+
+pub fn broadcast_swipe_normalized(
+    serials: &[String],
+    nx1: f32,
+    ny1: f32,
+    nx2: f32,
+    ny2: f32,
+    duration_ms: u32,
+    landscape: bool,
+) -> Result<Vec<BroadcastResult>, String> {
+    let sizes: HashMap<String, (u32, u32)> = serials
+        .iter()
+        .map(|s| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340))))
+        .collect();
+    broadcast_shell_input(serials, |serial| {
+        let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
+        let (x1, y1) = map_normalized_coords(w, h, nx1, ny1, landscape);
+        let (x2, y2) = map_normalized_coords(w, h, nx2, ny2, landscape);
+        format!("input swipe {x1} {y1} {x2} {y2} {duration_ms}")
+    })
+}
+
+pub fn broadcast_keyevent(
+    serials: &[String],
+    keycode: &str,
+) -> Result<Vec<BroadcastResult>, String> {
+    let normalized = if keycode.starts_with("KEYCODE_") || keycode.chars().all(|c| c.is_ascii_digit()) {
+        keycode.to_string()
+    } else {
+        format!("KEYCODE_{}", keycode.to_ascii_uppercase())
+    };
+    broadcast_shell_input(serials, |_| format!("input keyevent {normalized}"))
+}
+
+pub fn broadcast_text(serials: &[String], text: &str) -> Result<Vec<BroadcastResult>, String> {
+    let escaped = escape_adb_input_text(text);
+    broadcast_shell_input(serials, |_| format!("input text {escaped}"))
 }
 
 pub fn launch_gui_detached() -> Result<(), String> {

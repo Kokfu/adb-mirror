@@ -1,51 +1,18 @@
 # ADB Mirror
 
-Lightweight, native Rust GUI & agent-friendly CLI for concurrent multi-device Android screen mirroring powered by `scrcpy` and `adb`.
+Lightweight, native Rust GUI, real-time multi-device **Sync Control**, and agent-friendly CLI for concurrent Android screen mirroring powered by `scrcpy` and `adb`.
 
-> See **[GUIDE.md](./GUIDE.md)** for the full step-by-step user guide, `scrcpy` shortcuts, wireless setup, and AI agent instructions.
+> See **[GUIDE.md](./GUIDE.md)** for the full step-by-step user guide, Sync Control walkthrough, lockscreen tips, Wi-Fi optimization, `scrcpy` shortcuts, and AI agent instructions.
 
-## Features
+## Highlights
 
-- **Zero-console native Windows GUI** (`adb-mirror-gui.exe`): instant startup, low RAM, auto-refreshing device list (USB, Wi-Fi, Emulator), 1-click **Mirror / Stop**, **Mirror All / Stop All**, 1-click USB-to-Wi-Fi switch, quick screenshot, and saved preferences.
-- **Concurrent multi-device support**: spawns independent `scrcpy` windows with device titles and automatic staggered positions, tracking live PIDs in `%LOCALAPPDATA%\adb-mirror\sessions.json`.
-- **Agent-friendly CLI** (`adb-mirror.exe`): shares the exact same session state as the GUI, supports `--json` on every command, and never blocks when starting mirrors.
+- **Zero-console native Windows GUI** (`adb-mirror-gui.exe`, ~4 MB): instant startup, auto-refreshing device list (USB, Wi-Fi, Emulator), custom phone **Rename**, 1-click **Mirror / Stop**, **Mirror All / Stop All**, **Shots Folder** shortcut, 1-click **USB → Wi-Fi**, **Android 11+ Pair**, saved Wi-Fi hosts, and **Wi-Fi Auto-Optimize**.
+- **Real-time Multi-Device Sync Control**: toggle **Sync Control ON** to broadcast clicks, long-presses, drags/swipes, scrolls, right-click (Back), middle-click (Home), and keyboard typing from any mirrored `scrcpy` window to all other synced devices concurrently (normalized coordinates work across same-size or mixed resolutions).
+- **Agent-friendly CLI** (`adb-mirror.exe`, ~0.9 MB): shares live session state with the GUI, supports `--json` on every command, never blocks on `start`, and includes `broadcast tap|swipe|key|text`, `rename`, `screenshot`, `pair`, and `open-shots`.
 
-## CLI Reference (Humans & AI Agents)
-
-Add `--json` to any command for structured machine-readable output.
+## Quick Build & Install (Windows)
 
 ```powershell
-# List connected ADB devices + mirroring status
-adb-mirror list --json
-
-# Full status (tool paths, devices, active mirror sessions)
-adb-mirror status --json
-
-# Mirror all online devices concurrently
-adb-mirror start --all --json
-
-# Mirror specific devices concurrently with custom options
-adb-mirror start SERIAL1 SERIAL2 --always-on-top --max-size 1280 --max-fps 60 --json
-
-# Stop one device or all active mirrors
-adb-mirror stop SERIAL1 --json
-adb-mirror stop --all --json
-
-# Wireless ADB helpers
-adb-mirror wireless SERIAL1 --port 5555 --json
-adb-mirror connect 192.168.1.50:5555 --json
-adb-mirror disconnect 192.168.1.50:5555 --json
-
-# Fast PNG screenshot capture
-adb-mirror screenshot SERIAL1 --out screen.png --json
-
-# Open the native GUI window
-adb-mirror gui
+cargo build --release
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
-
-## State & Logs
-
-- Config: `%LOCALAPPDATA%\adb-mirror\config.json`
-- Active sessions: `%LOCALAPPDATA%\adb-mirror\sessions.json`
-- Per-device `scrcpy` logs: `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log`
-- Default screenshots: `%USERPROFILE%\Pictures\ADB Mirror\`

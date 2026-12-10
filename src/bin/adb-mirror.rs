@@ -1,7 +1,8 @@
 use adb_mirror::{
-    adb_connect, adb_disconnect, capture_screenshot, enable_wireless_adb, get_status,
-    launch_gui_detached, list_devices, load_config, start_all, start_mirror, stop_all, stop_mirror,
-    MirrorOptions,
+    adb_connect, adb_disconnect, adb_pair, broadcast_keyevent, broadcast_swipe_normalized,
+    broadcast_tap_normalized, broadcast_text, capture_screenshot, enable_wireless_adb, get_status,
+    launch_gui_detached, list_devices, load_config, open_screenshots_folder, set_device_alias,
+    start_all, start_mirror, stop_all, stop_mirror, MirrorOptions,
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
@@ -12,7 +13,7 @@ use std::process::ExitCode;
 #[command(
     name = "adb-mirror",
     version,
-    about = "Lightweight multi-device ADB screen mirroring GUI & agent-friendly CLI (powered by scrcpy)"
+    about = "Lightweight multi-device ADB screen mirroring GUI, Sync Control & agent-friendly CLI (powered by scrcpy)"
 )]
 struct Cli {
     /// Output machine-readable JSON (ideal for AI agents and scripts)
@@ -46,10 +47,29 @@ enum Commands {
         all: bool,
     },
 
+    /// Set or clear a custom nickname/alias for a device serial
+    Rename {
+        /// Device serial
+        serial: String,
+        /// New custom name (omit or pass --clear to reset to model name)
+        name: Option<String>,
+        /// Clear the custom alias
+        #[arg(long)]
+        clear: bool,
+    },
+
     /// Connect to a device over Wi-Fi ADB (e.g. 192.168.1.50:5555)
     Connect {
         /// IP or host:port (defaults to port 5555 if omitted)
         address: String,
+    },
+
+    /// Pair with an Android 11+ device via Wireless Debugging (ip:port + 6-digit code)
+    Pair {
+        /// Pairing IP:port shown on the Android device
+        address: String,
+        /// 6-digit Wi-Fi pairing code
+        code: String,
     },
 
     /// Disconnect Wi-Fi ADB device(s)
@@ -74,6 +94,62 @@ enum Commands {
         /// Output PNG file path (defaults to Pictures\ADB Mirror\...)
         #[arg(short, long)]
         out: Option<PathBuf>,
+    },
+
+    /// Open the default screenshots folder in File Explorer
+    OpenShots,
+
+    /// Broadcast an input action concurrently to multiple devices
+    Broadcast {
+        #[command(subcommand)]
+        action: BroadcastAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum BroadcastAction {
+    /// Tap at normalized coordinates (0.0..1.0, 0.0..1.0) on all target devices
+    Tap {
+        /// Normalized X coordinate (0.0 = left, 1.0 = right)
+        nx: f32,
+        /// Normalized Y coordinate (0.0 = top, 1.0 = bottom)
+        ny: f32,
+        /// Target landscape orientation
+        #[arg(long)]
+        landscape: bool,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+    /// Swipe from (nx1, ny1) to (nx2, ny2) in normalized coordinates (0.0..1.0)
+    Swipe {
+        nx1: f32,
+        ny1: f32,
+        nx2: f32,
+        ny2: f32,
+        /// Swipe duration in milliseconds
+        #[arg(long, default_value_t = 220)]
+        ms: u32,
+        /// Target landscape orientation
+        #[arg(long)]
+        landscape: bool,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+    /// Send a key event (e.g. HOME, BACK, ENTER, WAKEUP, APP_SWITCH) to all target devices
+    Key {
+        keycode: String,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
+    },
+    /// Type text concurrently on all target devices
+    Text {
+        text: String,
+        /// Specific serials (defaults to all online devices)
+        #[arg(long = "serial")]
+        serials: Vec<String>,
     },
 }
 
@@ -114,6 +190,14 @@ struct StartArgs {
     #[arg(long)]
     borderless: bool,
 
+    /// Use physical HID keyboard mode (--keyboard=uhid) for lockscreens & secure fields
+    #[arg(long)]
+    keyboard_uhid: bool,
+
+    /// Disable automatic Wi-Fi bandwidth optimization
+    #[arg(long)]
+    no_wifi_optimize: bool,
+
     /// Limit video max dimension (e.g. 1280, 1024; 0 = native)
     #[arg(long)]
     max_size: Option<u32>,
@@ -151,6 +235,12 @@ fn build_options(args: &StartArgs) -> MirrorOptions {
     if args.borderless {
         opts.borderless = true;
     }
+    if args.keyboard_uhid {
+        opts.keyboard_uhid = true;
+    }
+    if args.no_wifi_optimize {
+        opts.wifi_optimize = false;
+    }
     if let Some(sz) = args.max_size {
         opts.max_size = if sz == 0 { None } else { Some(sz) };
     }
@@ -164,6 +254,22 @@ fn build_options(args: &StartArgs) -> MirrorOptions {
         opts.extra_args.extend(args.extra_args.iter().cloned());
     }
     opts
+}
+
+fn resolve_target_serials(explicit: &[String]) -> Result<Vec<String>, String> {
+    if !explicit.is_empty() {
+        return Ok(explicit.to_vec());
+    }
+    let devices = list_devices()?;
+    let online: Vec<String> = devices
+        .into_iter()
+        .filter(|d| d.online)
+        .map(|d| d.serial)
+        .collect();
+    if online.is_empty() {
+        return Err("No online ADB devices found.".to_string());
+    }
+    Ok(online)
 }
 
 fn print_err(json_mode: bool, msg: &str) -> ExitCode {
@@ -208,8 +314,8 @@ fn main() -> ExitCode {
                     println!("No ADB devices connected.");
                 } else {
                     println!(
-                        "{:<24} {:<18} {:<10} {:<12} {:<10}",
-                        "SERIAL", "MODEL", "TRANSPORT", "STATE", "MIRROR"
+                        "{:<24} {:<20} {:<10} {:<12} {:<10}",
+                        "SERIAL", "NAME", "TRANSPORT", "STATE", "MIRROR"
                     );
                     for d in &devices {
                         let mirror_col = match d.mirror_pid {
@@ -217,7 +323,7 @@ fn main() -> ExitCode {
                             None => "-".to_string(),
                         };
                         println!(
-                            "{:<24} {:<18} {:<10} {:<12} {:<10}",
+                            "{:<24} {:<20} {:<10} {:<12} {:<10}",
                             d.serial,
                             d.display_name(),
                             d.transport.label(),
@@ -241,15 +347,16 @@ fn main() -> ExitCode {
                     );
                 } else {
                     println!(
-                        "ADB:    {}",
+                        "ADB:         {}",
                         report.adb_path.as_deref().unwrap_or("NOT FOUND")
                     );
                     println!(
-                        "scrcpy: {}",
+                        "scrcpy:      {}",
                         report.scrcpy_path.as_deref().unwrap_or("NOT FOUND")
                     );
+                    println!("Screenshots: {}", report.screenshots_dir);
                     println!(
-                        "Devices: {} total, {} online | Active mirrors: {}",
+                        "Devices:     {} total, {} online | Active mirrors: {}",
                         report.devices.len(),
                         report.devices.iter().filter(|d| d.online).count(),
                         report.sessions.len()
@@ -278,11 +385,11 @@ fn main() -> ExitCode {
                 let devices = list_devices().unwrap_or_default();
                 let mut res = Vec::new();
                 for serial in &args.serials {
-                    let model = devices
+                    let label = devices
                         .iter()
                         .find(|d| &d.serial == serial)
-                        .and_then(|d| d.model.as_deref());
-                    match start_mirror(serial, model, &opts, args.force) {
+                        .map(|d| d.display_name());
+                    match start_mirror(serial, label.as_deref(), &opts, args.force) {
                         Ok(r) => res.push(r),
                         Err(e) => res.push(adb_mirror::StartResult {
                             serial: serial.clone(),
@@ -364,7 +471,43 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
 
+        Commands::Rename {
+            serial,
+            name,
+            clear,
+        } => {
+            let new_alias = if clear { None } else { name.as_deref() };
+            match set_device_alias(&serial, new_alias) {
+                Ok(saved) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            json!({ "ok": true, "serial": serial, "alias": saved })
+                        );
+                    } else if let Some(n) = saved {
+                        println!("Renamed {serial} -> {n}");
+                    } else {
+                        println!("Cleared custom name for {serial}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => print_err(cli.json, &e),
+            }
+        }
+
         Commands::Connect { address } => match adb_connect(&address) {
+            Ok(msg) => {
+                if cli.json {
+                    println!("{}", json!({ "ok": true, "message": msg }));
+                } else {
+                    println!("{msg}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => print_err(cli.json, &e),
+        },
+
+        Commands::Pair { address, code } => match adb_pair(&address, &code) {
             Ok(msg) => {
                 if cli.json {
                     println!("{}", json!({ "ok": true, "message": msg }));
@@ -439,6 +582,76 @@ fn main() -> ExitCode {
                         println!("Saved screenshot to {}", path.display());
                     }
                     ExitCode::SUCCESS
+                }
+                Err(e) => print_err(cli.json, &e),
+            }
+        }
+
+        Commands::OpenShots => match open_screenshots_folder() {
+            Ok(path) => {
+                if cli.json {
+                    println!(
+                        "{}",
+                        json!({ "ok": true, "path": path.display().to_string() })
+                    );
+                } else {
+                    println!("Opened {}", path.display());
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => print_err(cli.json, &e),
+        },
+
+        Commands::Broadcast { action } => {
+            let res = match action {
+                BroadcastAction::Tap {
+                    nx,
+                    ny,
+                    landscape,
+                    serials,
+                } => resolve_target_serials(&serials)
+                    .and_then(|s| broadcast_tap_normalized(&s, nx, ny, landscape)),
+                BroadcastAction::Swipe {
+                    nx1,
+                    ny1,
+                    nx2,
+                    ny2,
+                    ms,
+                    landscape,
+                    serials,
+                } => resolve_target_serials(&serials).and_then(|s| {
+                    broadcast_swipe_normalized(&s, nx1, ny1, nx2, ny2, ms, landscape)
+                }),
+                BroadcastAction::Key { keycode, serials } => {
+                    resolve_target_serials(&serials).and_then(|s| broadcast_keyevent(&s, &keycode))
+                }
+                BroadcastAction::Text { text, serials } => {
+                    resolve_target_serials(&serials).and_then(|s| broadcast_text(&s, &text))
+                }
+            };
+
+            match res {
+                Ok(results) => {
+                    let all_ok = results.iter().all(|r| r.ok);
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "ok": all_ok,
+                                "results": results
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        for r in &results {
+                            println!("{}: {}", r.serial, r.message);
+                        }
+                    }
+                    if all_ok {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
                 }
                 Err(e) => print_err(cli.json, &e),
             }

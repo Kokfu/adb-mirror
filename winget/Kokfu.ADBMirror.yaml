@@ -28,6 +28,6 @@ Installers:
       - RelativeFilePath: adb-mirror-gui.exe
         PortableCommandAlias: adb-mirror-gui
     InstallerUrl: https://github.com/Kokfu/adb-mirror/releases/download/v0.7.0/adb-mirror-v0.7.0-windows-x64.zip
-    InstallerSha256: 25C2E36F1033379663C7EF082D5C31BA3E699E5323960FE477EF19958BA9AB4B
+    InstallerSha256: DF771C6196D2058EABC45A697B2E23E86FB6417EA7472C0B5198597B35FD188E
 ManifestType: singleton
 ManifestVersion: 1.6.0

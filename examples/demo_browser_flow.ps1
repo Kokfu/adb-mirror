@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Multi-device, size-independent automation demo using `adb-mirror`.
+    Multi-device, size-independent automation demo using `mirrorpilot` (formerly `adb-mirror`).
 .DESCRIPTION
     Runs the exact same workflow concurrently across ALL connected Android phones —
     even across different brands & screen sizes (OPPO 720x1612, Huawei 1080x2340, Xiaomi 1080x2400):
@@ -13,9 +13,10 @@
 #>
 
 $ErrorActionPreference = "Stop"
-$AdbMirror = Join-Path $env:LOCALAPPDATA "adb-mirror\adb-mirror.exe"
+$AdbMirror = Join-Path $env:LOCALAPPDATA "Programs\MirrorPilot\mirrorpilot.exe"
 if (-not (Test-Path $AdbMirror)) {
-    $AdbMirror = "adb-mirror"
+    # On PATH (WinGet or install.ps1), or an older ADB Mirror install.
+    $AdbMirror = if (Get-Command mirrorpilot -ErrorAction SilentlyContinue) { "mirrorpilot" } else { "adb-mirror" }
 }
 
 function Step($Title) {
@@ -55,4 +56,4 @@ foreach ($dev in $status.status.devices | Where-Object { $_.online }) {
     & $AdbMirror screenshot $dev.serial
 }
 
-Write-Host "`nDemo complete! Run 'adb-mirror open-shots' to view all saved screenshots." -ForegroundColor Green
+Write-Host "`nDemo complete! Run 'mirrorpilot open-shots' to view all saved screenshots." -ForegroundColor Green

@@ -206,14 +206,14 @@ Test matrix (§7), benchmark rerun vs §1.5, README/GUIDE rewrite with measured-
 | Baseline unit tests | — | ✅ | 17/17 pass (+4 new migration tests = 21/21) |
 | Clippy `-D warnings` | — | ✅ | clean |
 | Data migration | ⬜ owner machine | ✅ temp-dir tests | pass |
-| Single-device mirroring (USB, Wi-Fi) | ⬜ | — | — |
+| Single-device mirroring (USB, Wi-Fi) | ✅ Wi-Fi (Huawei) | — | pass (steps 1–2; USB not run) |
 | Multi-device mirroring (3 Wi-Fi phones available) | ⬜ | — | — |
 | Sync Control latency (re-run monkey benchmark) | ⬜ | — | — |
 | Automation create/run, macro record | ⬜ | ⬜ | — |
-| MCP handshake per client | ⬜ | ⬜ scripted `initialize`/`tools/list` | — |
-| Human takeover (pause → `PAUSED_BY_HUMAN`) | ⬜ | ⬜ | — |
-| CLI backward compat (`adb-mirror` shim, JSON byte-equal) | — | ⬜ golden-output tests | — |
-| Install / uninstall | ⬜ | — | — |
+| MCP handshake per client | ⬜ per-app | ✅ scripted `initialize`/`tools/list` + GUI Test connection | pass (20 tools) |
+| Human takeover (pause → `PAUSED_BY_HUMAN`) | ✅ read-only calls | ✅ fresh / malformed / existing profiles | pass; permissions + phone limit too |
+| CLI backward compat (`adb-mirror` shim, JSON byte-equal) | — | ✅ 22 commands vs v0.7.0 (stdout, stderr, exit code) + MCP tool list | identical |
+| Install / uninstall | ⬜ owner machine | ✅ sandbox folders (upgrade from 0.7, keep data, remove data, PATH logic) | pass |
 | DPI 100–200 %, resolutions | ⬜ | — | — |
 | Performance vs budget | ⬜ | — | — |
 
@@ -222,8 +222,8 @@ Physical hardware available on the bench: 3 Wi-Fi phones (OPPO A76, Huawei nova 
 ## 8. Known issues / risks
 - **Name collision** (§2) — must be resolved before any public-facing rename.
 - GUI cold-start time not measured yet (needs the owner’s running instance closed).
-- Changing install location (D6) means existing `adb-mirror` PATH entry must be handled by the installer (remove old entry only if it points at the legacy install dir and the user confirms).
-- README currently presents competitor RAM/disk figures without sources; to be relabelled as estimates or removed.
+- Install location (D6, step 3): programs go to `%LOCALAPPDATA%\Programs\MirrorPilot`, and data stays in `%LOCALAPPDATA%\adb-mirror`. On upgrade, `install.ps1` removes the 0.7 program files, shortcuts and PATH entry **without asking** (`-KeepLegacyProgramFiles` opts out). This is flagged for the owner.
+- ~~README competitor figures~~: done in step 3. Competitor sizes are marked as estimates, and Porthole (macOS) and OmaDroid (Linux/Omarchy) have their own rows.
 - If a user keeps running old ADB Mirror after migrating, its data diverges from DroidPilot’s (copy-once by design; documented in the marker file).
 
 ## 9. Next actions

@@ -1,8 +1,31 @@
 # Changelog
 
-All notable changes to **ADB Mirror** are documented in this file.
+All notable changes to **MirrorPilot** (formerly **ADB Mirror**) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Changed
+- **ADB Mirror is now MirrorPilot.** The programs are `mirrorpilot.exe` and `mirrorpilot-gui.exe`. `adb-mirror` and `adb-mirror-gui` stay as small launchers with identical arguments, output, `--json` keys, exit codes and MCP tool names, so scripts, shortcuts and AI app configs keep working.
+- **New look**: a left rail with Devices, Group Control, Automations, AI Agents and Settings; Light, Dark and Match Windows themes (the title bar follows); Windows system fonts; the MirrorPilot icon in Explorer, the taskbar and shortcuts.
+- **Install location**: `install.ps1` installs to `%LOCALAPPDATA%\Programs\MirrorPilot` and adds a Settings › Apps entry. Your data stays in `%LOCALAPPDATA%\adb-mirror` (not moved or copied). Upgrading removes only ADB Mirror 0.7's program files, shortcuts and PATH entry.
+- Automations use plainer step names ("Tap if shown", "Wait for text", "Run on 3 phones"); behaviour is unchanged.
+
+### Added
+- **First-run guide** on a new install: phone tools, USB debugging (tips per brand), connect, first mirror. Reopen it from Settings.
+- **AI Agents page**: ready configs for Claude Desktop, Claude Code, Cursor, Codex and Antigravity, a **Test connection** button, the connected app and its last action, and **Recent activity**.
+- **Agent permissions**: switches for *Control phones* and *Install apps & run automations*, and an optional list of allowed phones. New MCP refusals `NOT_PERMITTED` and `PHONE_NOT_ALLOWED`; existing tools and replies are unchanged.
+- **`uninstall.ps1`**: removes programs, shortcuts, PATH and Apps entries; deletes your data only if you type `YES` or pass `-RemoveData`.
+- WinGet manifests for `Kokfu.MirrorPilot` (the `Kokfu.ADBMirror` manifest is kept and marked deprecated).
+
+### Security
+- **Agents start paused on a new install**, and an unreadable or malformed pause setting counts as paused. Existing installs keep their current setting.
+- A malformed `agent_permissions.json` falls back to read-only.
+- The agent activity log never stores typed text, only its length.
+
+### Fixed
+- MCP: a UTF-8 byte-order mark at the start of a request line no longer breaks the handshake.
 
 ## [0.7.0] - 2026-12-10
 

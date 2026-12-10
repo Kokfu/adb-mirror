@@ -1,13 +1,13 @@
-# Contributing to ADB Mirror
+# Contributing to MirrorPilot
 
-Thank you for helping make **ADB Mirror** faster, cleaner, and more reliable!
+Thank you for helping make **MirrorPilot** (formerly ADB Mirror) faster, cleaner, and more reliable!
 
 ## Design Philosophy
 
-ADB Mirror is built around three non-negotiable principles:
+MirrorPilot is built around three non-negotiable principles:
 
 1. **Ultra-lightweight native binaries** — Keep the combined Windows release around ~6 MB with zero Electron, JVM, Python, or external DLL runtimes. Avoid heavy crate dependencies when standard Rust or Win32 APIs suffice.
-2. **Zero-friction UX for both humans and AI agents** — Everything should work smoothly with one click in the GUI *and* cleanly via `--json` CLI or `adb-mirror mcp` stdio without console popups or hanging pipes.
+2. **Zero-friction UX for both humans and AI agents** — Everything should work smoothly with one click in the GUI *and* cleanly via `--json` CLI or `mirrorpilot mcp` stdio without console popups or hanging pipes.
 3. **Privacy by default** — Device PINs/notes stay strictly local under `%LOCALAPPDATA%\adb-mirror\` (encrypted via Windows DPAPI). Never commit personal configs, serials, PINs, or screenshots to the repository.
 
 ## Development Setup (Windows)
@@ -29,7 +29,7 @@ cargo clippy --all-targets -- -D warnings
 # Build optimized release binaries
 cargo build --release
 
-# Install locally to %LOCALAPPDATA%\adb-mirror\ + Desktop/Start Menu shortcuts
+# Install to %LOCALAPPDATA%\Programs\MirrorPilot\ + Start menu/Desktop shortcuts (data stays in %LOCALAPPDATA%\adb-mirror\)
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
@@ -41,8 +41,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `src/sync.rs` | Windows `WH_MOUSE_LL` / `WH_KEYBOARD_LL` Sync Control hooks, `monkey --port` TCP fast-path, serial `adb shell` fallback, and live macro recorder |
 | `src/automation.rs` | No-code visual automation schema, starter templates, foreground app detection, and cancellable multi-device runner |
 | `src/mcp.rs` | Pure-Rust JSON-RPC 2.0 MCP stdio server (20 tools, optional base64 vision blocks, `PAUSED_BY_HUMAN` guard) |
-| `src/bin/adb-mirror.rs` | Structured CLI (`--json` on every subcommand) |
-| `src/bin/adb-mirror-gui.rs` | Native `eframe`/`egui` zero-console desktop GUI |
+| `src/agents.rs` | AI agent permissions (control / install & automations / allowed phones), activity log and connected-client registry |
+| `src/brand.rs` | Product names, data-folder and mutex names, legacy (`adb-mirror`) identity |
+| `src/bin/mirrorpilot.rs` | Structured CLI (`--json` on every subcommand) |
+| `src/bin/mirrorpilot-gui/` | Native `eframe`/`egui` desktop GUI (one module per page; `theme.rs`, `widgets.rs`, `icons.rs` for the look) |
+| `src/bin/legacy_alias/` | `adb-mirror.exe` / `adb-mirror-gui.exe`: tiny launchers that forward to the MirrorPilot programs. **Their output must stay identical to ADB Mirror's**: don't print from them, and keep the `adb-mirror` branch in `parse_cli` / `brand::legacy_invocation()` |
+| `build.rs` | Embeds the app icon (from `mark_raster.rs`) as a Windows resource |
+| `install.ps1`, `uninstall.ps1` | Per-user installer and an uninstaller that keeps user data unless asked |
 
 ## Submitting a Pull Request
 
@@ -54,4 +59,4 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ## Reporting Issues
 
-Please use the GitHub Issue templates and attach the output of `adb-mirror doctor --json` (redacting any private IPs if desired) along with any relevant log lines from `%LOCALAPPDATA%\adb-mirror\logs\`.
+Please use the GitHub Issue templates and attach the output of `mirrorpilot doctor --json` (redacting any private IPs if desired) along with any relevant log lines from `%LOCALAPPDATA%\adb-mirror\logs\`.

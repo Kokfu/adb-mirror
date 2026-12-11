@@ -1,0 +1,1038 @@
+{
+  "measured_on": "2026-12-11",
+  "commit": "3a03024 (feature/droidpilot-rebrand: step 4 + data-safety fixes; same code as v0.8.0 apart from the version number)",
+  "build": "cargo build --release (opt-level s, thin LTO, stripped)",
+  "machine": "Windows 11 Pro 10.0.26300, x64",
+  "method": "scripts/Measure-Desktop.ps1 -Samples 9 (1 warm-up discarded, isolated empty profile, no phones, PATH limited to System32), 6 runs alternating v0.7.0 and v0.8.0; medians pooled over all 54 samples per build",
+  "conditions": "PC not idle: other apps used 16-63% CPU at the start of each run (cpu_load_before per run). Alternating runs spread that load over both builds.",
+  "program_bytes": {
+    "v0.7.0": {
+      "adb-mirror.exe": 1476096,
+      "adb-mirror-gui.exe": 4771840,
+      "total": 6247936
+    },
+    "v0.8.0": {
+      "mirrorpilot.exe": 1730560,
+      "mirrorpilot-gui.exe": 3975680,
+      "adb-mirror.exe (launcher)": 403968,
+      "adb-mirror-gui.exe (launcher)": 391680,
+      "total": 6501888
+    }
+  },
+  "pooled": {
+    "v0.7.0": {
+      "cli_version_ms": {
+        "median": 30.86,
+        "min": 23.79,
+        "max": 137.68,
+        "samples": 54
+      },
+      "gui_start_to_responsive_ms": {
+        "median": 301.75,
+        "min": 219.81,
+        "max": 1831.38,
+        "samples": 54
+      },
+      "gui_idle_private_mib": {
+        "median": 43.92,
+        "min": 43.44,
+        "max": 48.29,
+        "samples": 54
+      },
+      "gui_idle_working_set_mib": {
+        "median": 87.9,
+        "min": 87.52,
+        "max": 92.44,
+        "samples": 54
+      }
+    },
+    "v0.8.0": {
+      "cli_version_ms": {
+        "median": 31.14,
+        "min": 21.72,
+        "max": 71.85,
+        "samples": 54
+      },
+      "gui_start_to_responsive_ms": {
+        "median": 285.14,
+        "min": 223.01,
+        "max": 762.47,
+        "samples": 54
+      },
+      "gui_idle_private_mib": {
+        "median": 42.33,
+        "min": 41.79,
+        "max": 43.36,
+        "samples": 54
+      },
+      "gui_idle_working_set_mib": {
+        "median": 96.97,
+        "min": 96.38,
+        "max": 97.98,
+        "samples": 54
+      }
+    }
+  },
+  "runs": [
+    {
+      "run": 1,
+      "build": "v0.7.0",
+      "cpu_load_before": 59,
+      "cli_ms_median": 90.55,
+      "gui_ms_median": 426.79,
+      "gui_private_mib_median": 44.84,
+      "raw": {
+        "version": "adb-mirror 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1476096,
+        "gui_bytes": 4771840,
+        "cli_warm_process_to_exit_ms": {
+          "median": 90.55,
+          "min": 56.62,
+          "max": 137.68,
+          "samples": [
+            134.94,
+            90.55,
+            66.24,
+            56.62,
+            73.06,
+            108.77,
+            87.04,
+            135.59,
+            137.68
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 426.79,
+          "min": 248.42,
+          "max": 1831.38,
+          "samples": [
+            438.26,
+            391.05,
+            1831.38,
+            291,
+            621.53,
+            521.59,
+            426.79,
+            248.42,
+            310.66
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 88.73,
+          "min": 87.62,
+          "max": 92.44,
+          "samples": [
+            88.73,
+            91.78,
+            92.3,
+            92.44,
+            92.04,
+            87.73,
+            88.14,
+            88.36,
+            87.62
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 44.84,
+          "min": 43.55,
+          "max": 48.29,
+          "samples": [
+            44.84,
+            47.8,
+            48.19,
+            48.29,
+            48.11,
+            43.8,
+            44.2,
+            44.42,
+            43.55
+          ]
+        }
+      }
+    },
+    {
+      "run": 1,
+      "build": "v0.8.0",
+      "cpu_load_before": 29,
+      "cli_ms_median": 51.24,
+      "gui_ms_median": 309.58,
+      "gui_private_mib_median": 42.32,
+      "raw": {
+        "version": "mirrorpilot 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1730560,
+        "gui_bytes": 3975680,
+        "cli_warm_process_to_exit_ms": {
+          "median": 51.24,
+          "min": 27.58,
+          "max": 71.85,
+          "samples": [
+            32.05,
+            27.58,
+            53.75,
+            51.84,
+            55.39,
+            71.85,
+            51.24,
+            50.08,
+            45.04
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 309.58,
+          "min": 279.84,
+          "max": 322.18,
+          "samples": [
+            322.18,
+            298.53,
+            287.59,
+            309.58,
+            279.84,
+            287.69,
+            312.95,
+            315.98,
+            315.07
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 96.87,
+          "min": 96.61,
+          "max": 97.38,
+          "samples": [
+            97.38,
+            96.64,
+            96.97,
+            96.61,
+            96.75,
+            96.87,
+            97.27,
+            96.79,
+            97.36
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 42.32,
+          "min": 42.01,
+          "max": 42.82,
+          "samples": [
+            42.82,
+            42.03,
+            42.77,
+            42.01,
+            42.21,
+            42.32,
+            42.61,
+            42.18,
+            42.77
+          ]
+        }
+      }
+    },
+    {
+      "run": 2,
+      "build": "v0.7.0",
+      "cpu_load_before": 38,
+      "cli_ms_median": 29.76,
+      "gui_ms_median": 313.07,
+      "gui_private_mib_median": 43.9,
+      "raw": {
+        "version": "adb-mirror 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1476096,
+        "gui_bytes": 4771840,
+        "cli_warm_process_to_exit_ms": {
+          "median": 29.76,
+          "min": 26.33,
+          "max": 33.82,
+          "samples": [
+            30.18,
+            28.56,
+            33.82,
+            31.3,
+            28.67,
+            26.33,
+            28.9,
+            29.76,
+            30.52
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 313.07,
+          "min": 291.03,
+          "max": 325.82,
+          "samples": [
+            296.65,
+            294.85,
+            291.03,
+            306.84,
+            324.65,
+            325.82,
+            315.19,
+            315.05,
+            313.07
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 87.86,
+          "min": 87.7,
+          "max": 88.79,
+          "samples": [
+            87.81,
+            88.12,
+            87.71,
+            88.79,
+            87.86,
+            87.93,
+            87.7,
+            88.15,
+            87.75
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 43.9,
+          "min": 43.68,
+          "max": 44.76,
+          "samples": [
+            43.9,
+            44.09,
+            43.89,
+            44.76,
+            43.85,
+            43.92,
+            43.68,
+            44.39,
+            43.8
+          ]
+        }
+      }
+    },
+    {
+      "run": 2,
+      "build": "v0.8.0",
+      "cpu_load_before": 27,
+      "cli_ms_median": 31.72,
+      "gui_ms_median": 327,
+      "gui_private_mib_median": 42.29,
+      "raw": {
+        "version": "mirrorpilot 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1730560,
+        "gui_bytes": 3975680,
+        "cli_warm_process_to_exit_ms": {
+          "median": 31.72,
+          "min": 29.92,
+          "max": 35.05,
+          "samples": [
+            34.6,
+            31.28,
+            29.92,
+            32,
+            31.72,
+            31.68,
+            31,
+            35.05,
+            32.08
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 327,
+          "min": 284.65,
+          "max": 376.2,
+          "samples": [
+            310.36,
+            376.2,
+            329.73,
+            323.73,
+            316.96,
+            284.65,
+            344.16,
+            339.83,
+            327
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 96.89,
+          "min": 96.38,
+          "max": 97.44,
+          "samples": [
+            97.11,
+            96.38,
+            97.12,
+            96.89,
+            96.59,
+            97.11,
+            97.44,
+            96.83,
+            96.56
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 42.29,
+          "min": 41.79,
+          "max": 42.85,
+          "samples": [
+            42.46,
+            41.79,
+            42.48,
+            42.29,
+            42,
+            42.53,
+            42.85,
+            42.16,
+            42.12
+          ]
+        }
+      }
+    },
+    {
+      "run": 3,
+      "build": "v0.7.0",
+      "cpu_load_before": 21,
+      "cli_ms_median": 38.63,
+      "gui_ms_median": 312.12,
+      "gui_private_mib_median": 43.91,
+      "raw": {
+        "version": "adb-mirror 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1476096,
+        "gui_bytes": 4771840,
+        "cli_warm_process_to_exit_ms": {
+          "median": 38.63,
+          "min": 31.84,
+          "max": 49.16,
+          "samples": [
+            49.16,
+            47.73,
+            36.83,
+            38.63,
+            32.02,
+            31.84,
+            39.26,
+            34.41,
+            43.46
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 312.12,
+          "min": 262.21,
+          "max": 339.2,
+          "samples": [
+            322.1,
+            339.2,
+            312.12,
+            290.3,
+            327.88,
+            275.97,
+            262.21,
+            286.84,
+            331
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 87.89,
+          "min": 87.54,
+          "max": 88.29,
+          "samples": [
+            88.29,
+            87.76,
+            87.8,
+            87.74,
+            88.28,
+            87.54,
+            87.89,
+            87.89,
+            87.89
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 43.91,
+          "min": 43.54,
+          "max": 44.3,
+          "samples": [
+            44.3,
+            43.76,
+            43.74,
+            43.69,
+            44.29,
+            43.54,
+            43.93,
+            43.91,
+            43.94
+          ]
+        }
+      }
+    },
+    {
+      "run": 3,
+      "build": "v0.8.0",
+      "cpu_load_before": 57,
+      "cli_ms_median": 28.66,
+      "gui_ms_median": 283.48,
+      "gui_private_mib_median": 42.27,
+      "raw": {
+        "version": "mirrorpilot 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1730560,
+        "gui_bytes": 3975680,
+        "cli_warm_process_to_exit_ms": {
+          "median": 28.66,
+          "min": 27.38,
+          "max": 44.11,
+          "samples": [
+            35.97,
+            32.54,
+            27.44,
+            44.11,
+            32.55,
+            28,
+            28.66,
+            27.38,
+            28.22
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 283.48,
+          "min": 261.64,
+          "max": 296.08,
+          "samples": [
+            283.35,
+            286.04,
+            295.03,
+            283.48,
+            261.64,
+            283.04,
+            266.17,
+            285.63,
+            296.08
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 96.88,
+          "min": 96.46,
+          "max": 97.43,
+          "samples": [
+            96.46,
+            96.88,
+            97.43,
+            96.48,
+            97.07,
+            96.79,
+            96.9,
+            96.61,
+            97.19
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 42.27,
+          "min": 41.8,
+          "max": 42.91,
+          "samples": [
+            41.88,
+            42.27,
+            42.91,
+            41.8,
+            42.54,
+            42.16,
+            42.32,
+            42.01,
+            42.46
+          ]
+        }
+      }
+    },
+    {
+      "run": 4,
+      "build": "v0.7.0",
+      "cpu_load_before": 34,
+      "cli_ms_median": 30.73,
+      "gui_ms_median": 292.6,
+      "gui_private_mib_median": 43.87,
+      "raw": {
+        "version": "adb-mirror 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1476096,
+        "gui_bytes": 4771840,
+        "cli_warm_process_to_exit_ms": {
+          "median": 30.73,
+          "min": 23.79,
+          "max": 36.43,
+          "samples": [
+            30.21,
+            33.49,
+            28.65,
+            30.73,
+            33.27,
+            34.33,
+            36.43,
+            26.93,
+            23.79
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 292.6,
+          "min": 235.57,
+          "max": 358.44,
+          "samples": [
+            281.58,
+            292.6,
+            310.26,
+            281.79,
+            311.25,
+            332.39,
+            358.44,
+            282.11,
+            235.57
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 87.79,
+          "min": 87.52,
+          "max": 88.55,
+          "samples": [
+            87.66,
+            87.9,
+            87.52,
+            88.55,
+            87.79,
+            88.37,
+            88.03,
+            87.76,
+            87.75
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 43.87,
+          "min": 43.5,
+          "max": 44.58,
+          "samples": [
+            43.66,
+            43.87,
+            43.5,
+            44.58,
+            43.88,
+            44.4,
+            44.08,
+            43.71,
+            43.72
+          ]
+        }
+      }
+    },
+    {
+      "run": 4,
+      "build": "v0.8.0",
+      "cpu_load_before": 28,
+      "cli_ms_median": 24.41,
+      "gui_ms_median": 248.22,
+      "gui_private_mib_median": 42.34,
+      "raw": {
+        "version": "mirrorpilot 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1730560,
+        "gui_bytes": 3975680,
+        "cli_warm_process_to_exit_ms": {
+          "median": 24.41,
+          "min": 21.72,
+          "max": 31.58,
+          "samples": [
+            31.58,
+            27.68,
+            24.42,
+            24.11,
+            21.72,
+            23.75,
+            27.92,
+            24.41,
+            24.23
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 248.22,
+          "min": 224.88,
+          "max": 270.79,
+          "samples": [
+            228.24,
+            241.27,
+            248.22,
+            238.55,
+            252.93,
+            261.55,
+            260.95,
+            224.88,
+            270.79
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 96.98,
+          "min": 96.66,
+          "max": 97.29,
+          "samples": [
+            96.98,
+            97.08,
+            96.91,
+            96.75,
+            97.29,
+            96.66,
+            97.1,
+            96.91,
+            97.02
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 42.34,
+          "min": 42.07,
+          "max": 42.62,
+          "samples": [
+            42.44,
+            42.42,
+            42.18,
+            42.24,
+            42.62,
+            42.07,
+            42.55,
+            42.29,
+            42.34
+          ]
+        }
+      }
+    },
+    {
+      "run": 5,
+      "build": "v0.7.0",
+      "cpu_load_before": 16,
+      "cli_ms_median": 28.18,
+      "gui_ms_median": 245.13,
+      "gui_private_mib_median": 43.72,
+      "raw": {
+        "version": "adb-mirror 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1476096,
+        "gui_bytes": 4771840,
+        "cli_warm_process_to_exit_ms": {
+          "median": 28.18,
+          "min": 26.85,
+          "max": 34.22,
+          "samples": [
+            27.79,
+            28.07,
+            30.96,
+            34.22,
+            29.76,
+            27.45,
+            28.18,
+            26.85,
+            30.75
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 245.13,
+          "min": 219.81,
+          "max": 278.57,
+          "samples": [
+            230.44,
+            229.79,
+            278.57,
+            245.13,
+            219.81,
+            248.02,
+            224.86,
+            252.72,
+            248.28
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 87.74,
+          "min": 87.52,
+          "max": 88.62,
+          "samples": [
+            88.62,
+            87.74,
+            87.61,
+            87.52,
+            87.72,
+            87.52,
+            88.22,
+            88,
+            88.05
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 43.72,
+          "min": 43.44,
+          "max": 44.62,
+          "samples": [
+            44.62,
+            43.71,
+            43.5,
+            43.45,
+            43.72,
+            43.44,
+            44.22,
+            43.97,
+            44.09
+          ]
+        }
+      }
+    },
+    {
+      "run": 5,
+      "build": "v0.8.0",
+      "cpu_load_before": 25,
+      "cli_ms_median": 30.18,
+      "gui_ms_median": 248.56,
+      "gui_private_mib_median": 42.32,
+      "raw": {
+        "version": "mirrorpilot 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1730560,
+        "gui_bytes": 3975680,
+        "cli_warm_process_to_exit_ms": {
+          "median": 30.18,
+          "min": 21.74,
+          "max": 35.56,
+          "samples": [
+            30.03,
+            32.09,
+            21.74,
+            31.65,
+            35.56,
+            26.59,
+            30.18,
+            33.9,
+            25.35
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 248.56,
+          "min": 223.01,
+          "max": 277.36,
+          "samples": [
+            245.06,
+            250.21,
+            244.35,
+            248.56,
+            277.36,
+            251.11,
+            250.9,
+            245.77,
+            223.01
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 96.96,
+          "min": 96.56,
+          "max": 97.22,
+          "samples": [
+            96.96,
+            96.56,
+            97.12,
+            97.06,
+            97.22,
+            96.85,
+            96.88,
+            97.14,
+            96.79
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 42.32,
+          "min": 41.95,
+          "max": 42.55,
+          "samples": [
+            42.27,
+            41.95,
+            42.5,
+            42.48,
+            42.52,
+            42.22,
+            42.32,
+            42.55,
+            42.32
+          ]
+        }
+      }
+    },
+    {
+      "run": 6,
+      "build": "v0.7.0",
+      "cpu_load_before": 18,
+      "cli_ms_median": 27.85,
+      "gui_ms_median": 313.63,
+      "gui_private_mib_median": 44.02,
+      "raw": {
+        "version": "adb-mirror 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1476096,
+        "gui_bytes": 4771840,
+        "cli_warm_process_to_exit_ms": {
+          "median": 27.85,
+          "min": 23.88,
+          "max": 32.29,
+          "samples": [
+            32.29,
+            23.88,
+            29.04,
+            27.16,
+            26.9,
+            29.06,
+            27.85,
+            24.98,
+            30.33
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 313.63,
+          "min": 261.93,
+          "max": 478.7,
+          "samples": [
+            261.93,
+            269.68,
+            283.16,
+            406.43,
+            280.26,
+            313.63,
+            478.7,
+            419.17,
+            337.27
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 88.02,
+          "min": 87.7,
+          "max": 88.98,
+          "samples": [
+            88.04,
+            88.02,
+            87.95,
+            88.98,
+            87.88,
+            88.22,
+            88.07,
+            87.77,
+            87.7
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 44.02,
+          "min": 43.64,
+          "max": 44.96,
+          "samples": [
+            44.02,
+            44.09,
+            43.96,
+            44.96,
+            43.86,
+            44.21,
+            44.09,
+            43.71,
+            43.64
+          ]
+        }
+      }
+    },
+    {
+      "run": 6,
+      "build": "v0.8.0",
+      "cpu_load_before": 63,
+      "cli_ms_median": 29.74,
+      "gui_ms_median": 321.74,
+      "gui_private_mib_median": 42.46,
+      "raw": {
+        "version": "mirrorpilot 0.7.0",
+        "windows": "10.0.26300.0",
+        "architecture": "X64",
+        "cli_bytes": 1730560,
+        "gui_bytes": 3975680,
+        "cli_warm_process_to_exit_ms": {
+          "median": 29.74,
+          "min": 23.29,
+          "max": 35.02,
+          "samples": [
+            34.11,
+            29.81,
+            26.26,
+            35.02,
+            31.76,
+            24.64,
+            23.29,
+            25.35,
+            29.74
+          ]
+        },
+        "gui_warm_process_to_responsive_window_ms": {
+          "median": 321.74,
+          "min": 252.96,
+          "max": 762.47,
+          "samples": [
+            292.75,
+            307.57,
+            283.43,
+            762.47,
+            321.74,
+            387.96,
+            344.03,
+            374.54,
+            252.96
+          ]
+        },
+        "gui_idle_after_ms": 2500,
+        "gui_idle_working_set_mib": {
+          "median": 97.13,
+          "min": 96.49,
+          "max": 97.98,
+          "samples": [
+            96.49,
+            97.82,
+            97.98,
+            97.4,
+            97.19,
+            97.06,
+            96.8,
+            97.13,
+            96.98
+          ]
+        },
+        "gui_idle_private_bytes_mib": {
+          "median": 42.46,
+          "min": 41.79,
+          "max": 43.36,
+          "samples": [
+            41.79,
+            43.11,
+            43.36,
+            42.74,
+            42.61,
+            42.41,
+            42.15,
+            42.46,
+            42.35
+          ]
+        }
+      }
+    }
+  ]
+}

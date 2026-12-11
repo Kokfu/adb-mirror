@@ -79,12 +79,28 @@ if ($Phones -gt 0 -and !$NoTools -and !($dataDirs | Where-Object { Test-Path (Jo
         @{ id = 'demo-morning-check'; name = 'Morning app check'; description = 'Unlock every phone, open the app under test, close a pop-up if it shows, and save a screenshot.'
            repeat = 1; schedule_mins = 60; excluded_serials = @()
            steps = @(@{ kind = 'unlock'; pin = '' }, @{ kind = 'launch_app'; package = 'com.android.settings' },
-                     @{ kind = 'if_text_tap'; query = 'Not now'; exact = $false }, @{ kind = 'wait'; ms = 1500 }, @{ kind = 'screenshot' }) },
+                     @{ kind = 'if_text_tap'; query = 'Not now'; exact = $false }, @{ kind = 'tap_image'; image = 'start-button'; timeout_secs = 10; optional = $true },
+                     @{ kind = 'wait'; ms = 1500 }, @{ kind = 'screenshot' }) },
         @{ id = 'demo-browse'; name = 'Open a website and scroll'; description = 'Opens a page in Chrome on every phone, waits for it to load and scrolls twice.'
            repeat = 1; schedule_mins = 0; excluded_serials = @()
            steps = @(@{ kind = 'unlock'; pin = '' }, @{ kind = 'open_url'; url = 'https://en.m.wikipedia.org/wiki/Android_(operating_system)'; browser = 'chrome' },
                      @{ kind = 'wait_text'; query = 'Android'; timeout_secs = 15 }, @{ kind = 'scroll'; direction = 'up' }, @{ kind = 'scroll'; direction = 'up' }) }
     ) }
+    # A drawn "Start" button for the Tap picture step (made up, no phone screenshot).
+    Add-Type -AssemblyName System.Drawing
+    $pics = Join-Path $dataDir 'pictures'; [void][IO.Directory]::CreateDirectory($pics)
+    $bmp = New-Object Drawing.Bitmap 180, 64; $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'; $g.Clear([Drawing.Color]::White)
+    $g.FillRectangle((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(40, 40, 40))), 8, 8, 164, 48)
+    $g.DrawString('START', (New-Object Drawing.Font('Segoe UI', [single]18, [Drawing.FontStyle]::Bold)), [Drawing.Brushes]::White, 46, 14)
+    $bmp.Save((Join-Path $pics 'start-button.png'), [Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()
+    # A small game key set (W/A/S/D movement pad held down, Space taps a button).
+    $keys = @{ active = 0; profiles = @(@{ name = 'Racing demo'; binds = @(
+        @{ vk = 87; label = 'W'; nx = 0.18; ny = 0.72; hold = $true; landscape = $false },
+        @{ vk = 65; label = 'A'; nx = 0.10; ny = 0.80; hold = $true; landscape = $false },
+        @{ vk = 68; label = 'D'; nx = 0.26; ny = 0.80; hold = $true; landscape = $false },
+        @{ vk = 32; label = 'Space'; nx = 0.82; ny = 0.78; hold = $false; landscape = $false }) }) }
+    [IO.File]::WriteAllText((Join-Path $dataDir 'keymaps.json'), ($keys | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
     # No BOM: the app's JSON reader rejects one.
     [IO.File]::WriteAllText((Join-Path $dataDir 'automations.json'), ($store | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
 }

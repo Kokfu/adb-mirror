@@ -10,25 +10,25 @@ The size of the official Windows x64 download in each project's latest GitHub re
 
 | Tool (version) | Windows x64 file | Download size per GitHub Releases API | Includes adb + scrcpy? |
 | :-- | :-- | --: | :-: |
-| **MirrorPilot** (as ADB Mirror v0.7.0) | `adb-mirror-v0.7.0-windows-x64.zip` | **2.9 MiB** | No: install with `winget install Genymobile.scrcpy Google.PlatformTools` (the app offers a button) |
+| **MirrorPilot** v0.8.0 | `mirrorpilot-v0.8.0-windows-x64.zip` | **2.8 MiB** (built locally the way CI builds it; the published v0.7.0 zip is 2.9 MiB) | No: install with `winget install Genymobile.scrcpy Google.PlatformTools` (the app offers a button) |
 | scrcpy v5.0.1 | `scrcpy-win64-v5.0.1.zip` | 10.7 MiB | Yes |
 | QtScrcpy v4.2.1 | `QtScrcpy-win-x64-v4.2.1.zip` | 30.9 MiB | Yes |
 | Escrcpy v3.3.1 | `Escrcpy-3.3.1-win-x64.zip` | 162.2 MiB | Yes |
 | Escrcpy v3.3.1 | `Escrcpy-3.3.1-win-setup-x64.exe` | 116.4 MiB | Yes |
 
-To compare like with like: **MirrorPilot + the scrcpy download ≈ 13.6 MiB**.
+To compare like with like: **MirrorPilot + the scrcpy download ≈ 13.5 MiB**.
 
 ## MirrorPilot itself (measured)
 
-Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure-Desktop.ps1 -Samples 7` on a release build of the MirrorPilot redesign (commit `d5c589b`; simulated: empty profile, no phones). Raw numbers: [`benchmarks/2026-12-11-desktop.json`](benchmarks/2026-12-11-desktop.json). The README's [Measurements](../README.md#measurements) section has a second, larger run (3 × 9 samples, renamed programs) with 45 MiB idle memory (its timings were taken on a busy PC; a quieter run measured 284 ms start-up). The README and landing page quote that run.
+Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure-Desktop.ps1 -Samples 9` on release builds: 6 runs alternating v0.8.0 (commit `3a03024`) and ADB Mirror v0.7.0, medians of all 54 samples per build. Simulated: empty profile, no phones. The PC was not idle (16–63% CPU from other apps), so the times are for comparing the two builds, not absolute. Raw numbers: [`benchmarks/2026-12-11-v0.8.0-desktop.json`](benchmarks/2026-12-11-v0.8.0-desktop.json). An earlier, smaller run of the redesign is in [`benchmarks/2026-12-11-desktop.json`](benchmarks/2026-12-11-desktop.json).
 
 | What | Result | How |
-| :-- | --: | :-- |
-| Programs on disk | **5.76 MiB**: GUI 3.5 MiB + CLI 1.5 MiB + 0.8 MiB for the two `adb-mirror` launchers | file sizes of the `.exe` files |
-| Both files zipped | 2.2 MiB | `Compress-Archive` |
-| Memory while idle | **42 MiB** private (median of 7) | first-run screen, no phones, 2.5 s after start |
-| Time until the window responds | **248 ms** median (215–328) | process start → `WaitForInputIdle` |
-| Each mirrored phone | ≈ 62 MiB extra | separate `scrcpy` process; v0.7.0 measurement with 3 Wi-Fi phones (257 MiB total for GUI + 3 phones + adb) |
+| :--- | :--- | :--- |
+| Programs on disk | **6.2 MiB**: GUI 3.8 MiB + CLI 1.7 MiB + 0.8 MiB for the two `adb-mirror` launchers | file sizes of the `.exe` files |
+| Release zip | 2.8 MiB | built locally with the same steps as CI |
+| Memory while idle | **42 MiB** private (v0.7.0: 44 MiB) | first-run screen, no phones, 2.5 s after start |
+| Time until the window responds | **285 ms** median (v0.7.0: 302 ms) | process start → `WaitForInputIdle` |
+| Each mirrored phone | ≈ 62 MiB extra | separate `scrcpy` process; v0.7.0 measurement with 3 Wi-Fi phones and scrcpy 4.1 (257 MiB total for GUI + 3 phones + adb); scrcpy 5.0.1 uses 25–35% more, see the README |
 | Group control delay | 26–39 ms average per tap | v0.7.0 measurement over Wi-Fi on 3 phones (Xiaomi 11T, OPPO A76, Huawei nova 2i), `monkey --port` fast path vs 120–1,229 ms with `adb shell input` |
 
 **Not measured:** memory and unpacked size of the other tools. That needs their releases downloaded and run on the same PC; until then, any number for them is an estimate and we don't print one.
@@ -46,14 +46,14 @@ Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure
 | Wi-Fi connection | Yes (connect + pairing code) | Yes | Yes | Yes, plus LAN auto-discovery |
 | Sound from the phone | Yes (via scrcpy, Android 11+) | Yes (Android 11+) | Yes (Android 10+, via sndcpy) | Not listed |
 | Screen recording | Yes (CLI `--record`) | Yes | Yes | Not listed |
-| Game key mapping (keyboard → touch) | **No** | No (HID keyboard/mouse/gamepad) | **Yes** | **Yes** |
+| Game key mapping (keyboard → touch) | Yes: tap or hold a spot per key, named key sets | No (HID keyboard/mouse/gamepad) | Yes (key-map scripts) | Yes |
 | No-code automations | Yes (step builder + recorder) | No | No | Yes (visual workflow) |
-| Find-and-tap by **image** | **No** (by text only) | No | No | **Yes** |
+| Find-and-tap by **image** | Yes ("Tap picture" step; by text too) | No | No | Yes |
 | Run automations on a schedule | Yes | No | No | Not listed |
 | AI agents can use the phones | Yes: built-in MCP server, 20 tools, for Claude, Cursor, Codex, … | No | No | Yes: in-app "Copilot" built on MCP |
 | Human take-over / agent permissions | Yes (pause button, per-action switches, phone limit, activity log) | — | — | Not listed |
 | Command line with JSON output | Yes (`--json` on every command) | Command-line flags, no JSON | No | No |
-| Camera / virtual display | Not in the app (scrcpy can) | Yes | Not listed | Not listed |
+| Camera / virtual display | Yes (Settings › Show; needs scrcpy 2.0+ / 3.0+) | Yes | Not listed | Not listed |
 | Project age / popularity (GitHub stars) | New (0) | 157k | 33.2k | 12.6k |
 
 ¹ Escrcpy's README: "some advanced features come from the private extension repository EscrcpyX and are offered on a paid basis."
@@ -63,15 +63,15 @@ Sources: [scrcpy README](https://github.com/Genymobile/scrcpy/blob/master/README
 ## Where the others are better
 
 - **Mac and Linux.** MirrorPilot is Windows-only. scrcpy, QtScrcpy and Escrcpy run on all three.
-- **Games.** QtScrcpy and Escrcpy map keyboard and mouse to touches (e.g. for shooters). MirrorPilot doesn't.
-- **Image-based automation.** Escrcpy can find a picture on screen and tap it. MirrorPilot finds buttons by their text, which fails on apps or games that draw their own buttons.
+- **Games.** MirrorPilot's game keys tap or hold one spot per key. QtScrcpy's key-map scripts and Escrcpy's key mapping offer more kinds of mapping (see their READMEs), and QtScrcpy has years of game use behind it.
+- **Automation editors.** Escrcpy has a visual workflow editor and an in-app AI copilot. MirrorPilot's automations are a step list (with a recorder, text and picture steps, and a scheduler) plus outside AI apps over MCP.
 - **Everything in one window.** Escrcpy shows phones inside its window. MirrorPilot opens one scrcpy window per phone (it can tile them).
 - **Maturity.** scrcpy has years of releases and a very large community. MirrorPilot is new.
-- **Raw scrcpy features** such as camera mirroring and virtual displays are available in scrcpy itself but not yet as buttons in MirrorPilot.
+- **Every scrcpy option.** MirrorPilot has switches for the common ones (camera, second screen, H.265, lock on close, keyboard mode, size, frame rate, recording). Anything else can be passed with `--extra`, but plain scrcpy is the place for full control.
 
 ## Where MirrorPilot is different
 
-- **Small and native.** Under 6 MiB of programs; no browser engine inside.
+- **Small and native.** About 6 MiB of programs; no browser engine inside.
 - **AI agents with a human in charge.** Any MCP app (Claude Desktop, Claude Code, Cursor, Codex, Antigravity) can see and control your phones. New installs start with agents paused. One click takes over. Switches limit what agents may do and on which phones, and every action is logged.
 - **Automations without code**, with a recorder and a scheduler, and the same automations available from the command line and to agents.
 - **Scriptable.** Every CLI command can print JSON for PowerShell or other tools.

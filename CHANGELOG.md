@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-11
+
+**ADB Mirror is now MirrorPilot.** Same data folder, same phones, and the `adb-mirror` commands keep working.
+
+### Before you update
+- **Going back to 0.7 later?** ADB Mirror 0.7 can't read an automation that contains a new **Tap picture** step: it would replace your whole `automations.json` with its starter set. Before you run 0.7 again, **Export** your automations, or copy `automations.for-0.7.json` (written by 0.8 whenever you use Tap picture; it has those steps left out) over `automations.json`. 0.8 itself never replaces a file it can't read (see *Fixed*).
+
 ### Changed
 - **ADB Mirror is now MirrorPilot.** The programs are `mirrorpilot.exe` and `mirrorpilot-gui.exe`. `adb-mirror` and `adb-mirror-gui` stay as small launchers with identical arguments, output, `--json` keys, exit codes and MCP tool names, so scripts, shortcuts and AI app configs keep working.
 - **New look**: a left rail with Devices, Group Control, Automations, AI Agents and Settings; Light, Dark and Match Windows themes (the title bar follows); Windows system fonts; the MirrorPilot icon in Explorer, the taskbar and shortcuts.
@@ -13,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Automations use plainer step names ("Tap if shown", "Wait for text", "Run on 3 phones"); behaviour is unchanged.
 
 ### Added
+- **Tap picture** automation step: cut a button out of a phone screenshot (**Cut out…**), and the step waits up to N seconds for it to show, then taps its centre. Works on any screen size; **Skip if not seen** carries on instead of stopping. Pictures are saved in the data folder's `pictures` folder.
+- **Game keys** (Group Control page): press a PC key to tap, or hold, a spot on the phone while its mirror window is in front. Named key sets are saved in `keymaps.json`; the switch starts off each time the app opens. With Group Control on, every phone in the group follows.
+- **Settings › Mirroring**: **Show** the phone screen, a **second screen** (a virtual display, scrcpy 3.0+) or a **camera** (scrcpy 2.0+, Android 12+); **Sharper video (H.265)**; **Lock the phone when its window closes**. All off by default, and skipped (with a note in Settings) when the installed scrcpy is too old.
+- **Live previews on phone cards** (Settings › Appearance), off by default: one phone at a time, each at most every 10 s, only while Devices is open.
 - **First-run guide** on a new install: phone tools, USB debugging (tips per brand), connect, first mirror. Reopen it from Settings.
 - **AI Agents page**: ready configs for Claude Desktop, Claude Code, Cursor, Codex and Antigravity, a **Test connection** button, the connected app and its last action, and **Recent activity**.
 - **Agent permissions**: switches for *Control phones* and *Install apps & run automations*, and an optional list of allowed phones. New MCP refusals `NOT_PERMITTED` and `PHONE_NOT_ALLOWED`; existing tools and replies are unchanged.
@@ -25,6 +36,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The agent activity log never stores typed text, only its length.
 
 ### Fixed
+- **Settings and automations are never overwritten when they can't be read.** Before, a damaged `config.json` fell back to defaults and was overwritten on the next save (losing phone names, notes and saved PINs), and a damaged `automations.json` was silently replaced by the starters. Now the file is renamed to `<name>.unreadable-<UTC time>` in the data folder, the app carries on with defaults, and it says so: a banner on **Devices** (with **Open folder**), a `"warnings"` list in CLI `--json` replies (and a line on stderr), and in the MCP `list_automations` reply.
+- Each automations save first copies the previous version to `automations.backup.json`.
+- A settings file that lacks some fields (hand-edited, or from an older version) now loads, with defaults for the missing ones, instead of being reset.
+- A saved note or PIN that can't be decrypted on this Windows account (for example after copying the data folder to another PC) is kept as stored instead of being dropped on the next save.
 - MCP: a UTF-8 byte-order mark at the start of a request line no longer breaks the handshake.
 
 ## [0.7.0] - 2026-12-10
@@ -86,3 +101,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Initial native Rust Windows GUI (`adb-mirror-gui.exe`) and structured JSON CLI (`adb-mirror.exe`) for concurrent multi-device `scrcpy` mirroring.
+
+[Unreleased]: https://github.com/Kokfu/mirrorpilot/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.4.1...v0.5.0
+[0.4.1]: https://github.com/Kokfu/mirrorpilot/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/Kokfu/mirrorpilot/releases/tag/v0.3.0

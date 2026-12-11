@@ -4,10 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MirrorPilot: see, control and automate your Android phones from Windows</title>
-<meta name="description" content="Free Windows app to mirror and control one or many Android phones, run no-code automations, and let AI agents help while you stay in charge. Under 6 MiB, native, MIT licensed.">
+<meta name="description" content="Free Windows app to mirror and control one or many Android phones, run no-code automations, map game keys, and let AI agents help while you stay in charge. About 6 MiB, native, MIT licensed.">
 <meta property="og:title" content="MirrorPilot: Mirror. Control. Automate.">
 <meta property="og:description" content="See and control all your Android phones from one small Windows app. Group control, no-code automations, and AI agents that you supervise.">
-<meta property="og:image" content="assets/social-preview.png">
+<meta property="og:image" content="https://kokfu.github.io/mirrorpilot/assets/social-preview.png">
+<meta property="og:url" content="https://kokfu.github.io/mirrorpilot/">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="color-scheme" content="dark light">
@@ -161,7 +162,7 @@ footer a { color: var(--muted); }
       <a href="#agents">AI agents</a>
       <a href="#faq">FAQ</a>
     </nav>
-    <a class="btn small" href="https://github.com/Kokfu/adb-mirror">GitHub</a>
+    <a class="btn small" href="https://github.com/Kokfu/mirrorpilot">GitHub</a>
   </div>
 </header>
 
@@ -172,13 +173,13 @@ footer a { color: var(--muted); }
       <h1>All your Android phones on one Windows screen</h1>
       <p class="lead">MirrorPilot shows your phones on your PC and lets you control them with mouse and keyboard, one at a time or all together. Automate the repetitive taps, and let AI apps help while you stay in charge.</p>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/Kokfu/adb-mirror/releases/latest">
+        <a class="btn primary" href="https://github.com/Kokfu/mirrorpilot/releases/latest">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 19h16"/></svg>
           Download for Windows
         </a>
         <a class="btn" href="#install">How to install</a>
       </div>
-      <p class="meta">Windows 10 / 11 (x64) · Free, open source (MIT) · 2.9 MiB download · no account, no ads</p>
+      <p class="meta">Windows 10 / 11 (x64) · Free, open source (MIT) · 2.8 MiB download · no account, no ads</p>
       <div class="shot hero-shot">
         <picture>
           <source srcset="assets/screens/devices-light.png" media="(prefers-color-scheme: light)">
@@ -212,7 +213,7 @@ footer a { color: var(--muted); }
         </li>
         <li>
           <h3>Download MirrorPilot</h3>
-          <p>Get the zip from <a href="https://github.com/Kokfu/adb-mirror/releases/latest">the latest release</a>, unzip it, then right-click <b>install.ps1</b> → <b>Run with PowerShell</b>. It adds a Start menu and desktop shortcut.</p>
+          <p>Get the zip from <a href="https://github.com/Kokfu/mirrorpilot/releases/latest">the latest release</a>, unzip it, then right-click <b>install.ps1</b> → <b>Run with PowerShell</b>. It adds a Start menu and desktop shortcut.</p>
           <p>Prefer not to install? Just double-click the GUI <code>.exe</code> in the folder.</p>
         </li>
         <li>
@@ -242,22 +243,23 @@ footer a { color: var(--muted); }
           <h3>Group control</h3>
           <p>Tick the phones, turn on group control, and every tap, swipe, scroll and keystroke in one mirror window is repeated on the others, even when their screens are different sizes.</p>
           <ul>
-            <li>26–39 ms average delay per tap over Wi-Fi in our tests on three phones (<a href="https://github.com/Kokfu/adb-mirror/blob/main/docs/COMPARISON.md">how we measured</a>)</li>
+            <li>26–39 ms average delay per tap over Wi-Fi in our tests on three phones (<a href="https://github.com/Kokfu/mirrorpilot/blob/main/docs/COMPARISON.md">how we measured</a>)</li>
             <li>Quick keys for all phones: unlock, home, back, scroll, "tap the button that says…"</li>
+            <li>Game keys: a PC key taps or holds a spot on the phone, and the whole group follows</li>
           </ul>
         </div>
         <div class="shot">
-          <picture><source srcset="assets/screens/group-control-light.png" media="(prefers-color-scheme: light)"><img src="assets/screens/group-control-dark.png" width="1280" height="721" loading="lazy" alt="Group Control page with three ticked phones, quick keys and a tap-by-text box."></picture>
+          <picture><img src="assets/screens/group-control-dark.png" width="1280" height="721" loading="lazy" alt="Group Control page: game keys W, A and D held down and Space tapping a button, with a phone outline showing where each key taps."></picture>
         </div>
       </div>
 
       <div class="feature">
         <div class="text">
           <h3>Automations without code</h3>
-          <p>Build a routine from plain steps such as <i>Unlock</i>, <i>Open app</i>, <i>Tap "Not now" if it shows</i>, <i>Wait for text</i> and <i>Screenshot</i>, or press <b>Record</b> and just use a phone. Run it on any set of phones, repeat it, or schedule it every hour.</p>
+          <p>Build a routine from plain steps such as <i>Unlock</i>, <i>Open app</i>, <i>Tap "Not now" if it shows</i>, <i>Wait for text</i> and <i>Screenshot</i>, or press <b>Record</b> and just use a phone. For buttons without text, <i>Tap picture</i> finds a cut-out of the button on screen and taps it, on any screen size. Run it on any set of phones, repeat it, or schedule it every hour.</p>
         </div>
         <div class="shot">
-          <picture><source srcset="assets/screens/automations-light.png" media="(prefers-color-scheme: light)"><img src="assets/screens/automations-dark.png" width="1280" height="721" loading="lazy" alt="Automations page showing a five-step routine called Morning app check, set to run every 60 minutes on three phones."></picture>
+          <picture><img src="assets/screens/automations-dark.png" width="1280" height="721" loading="lazy" alt="Automations page showing a six-step routine called Morning app check with a Tap picture step, set to run every 60 minutes on three phones."></picture>
         </div>
       </div>
 
@@ -301,9 +303,9 @@ mirrorpilot run "Morning app check" --json</code></pre>
       <p class="section-lead">MirrorPilot, scrcpy, QtScrcpy and Escrcpy all use scrcpy to show the phone. Here is what each adds, taken from each project's own README (checked 11 Dec 2026).</p>
 
       <div class="stats" role="list">
-        <div class="stat" role="listitem"><b>2.9 MiB</b><span>download (v0.7.0 zip, per GitHub Releases API)</span></div>
-        <div class="stat" role="listitem"><b>5.8 MiB</b><span>programs on disk, measured</span></div>
-        <div class="stat" role="listitem"><b>≈ 45 MiB</b><span>memory when idle, measured</span></div>
+        <div class="stat" role="listitem"><b>2.8 MiB</b><span>download (v0.8.0 zip)</span></div>
+        <div class="stat" role="listitem"><b>6.2 MiB</b><span>programs on disk, measured</span></div>
+        <div class="stat" role="listitem"><b>42 MiB</b><span>memory when idle, measured</span></div>
         <div class="stat" role="listitem"><b>&lt; 0.3 s</b><span>to a usable window (quiet PC), measured</span></div>
       </div>
 
@@ -314,13 +316,14 @@ mirrorpilot run "Morning app check" --json</code></pre>
           </thead>
           <tbody>
             <tr><th scope="row">Runs on</th><td class="us">Windows</td><td>Windows, Mac, Linux</td><td>Windows, Mac, Linux</td><td>Windows, Mac, Linux</td></tr>
-            <tr><th scope="row">Windows download</th><td class="us">2.9 MiB + scrcpy</td><td>10.7 MiB</td><td>30.9 MiB</td><td>116–162 MiB</td></tr>
+            <tr><th scope="row">Windows download</th><td class="us">2.8 MiB + scrcpy</td><td>10.7 MiB</td><td>30.9 MiB</td><td>116–162 MiB</td></tr>
             <tr><th scope="row">Built with</th><td class="us">Rust, native</td><td>C</td><td>C++ / Qt</td><td>Electron</td></tr>
             <tr><th scope="row">Many phones, one input</th><td class="us yes">Yes</td><td class="no">No</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
-            <tr><th scope="row">No-code automations</th><td class="us yes">Yes + recorder + schedule</td><td class="no">No</td><td class="no">No</td><td class="yes">Yes, incl. image matching</td></tr>
+            <tr><th scope="row">No-code automations</th><td class="us yes">Yes + recorder + schedule, incl. image matching</td><td class="no">No</td><td class="no">No</td><td class="yes">Yes, incl. image matching</td></tr>
             <tr><th scope="row">AI agents (MCP)</th><td class="us yes">Built-in server, take-over, permissions</td><td class="no">No</td><td class="no">No</td><td class="yes">In-app Copilot</td></tr>
             <tr><th scope="row">JSON command line</th><td class="us yes">Yes</td><td class="no">Flags only</td><td class="no">No</td><td class="no">No</td></tr>
-            <tr><th scope="row">Game key mapping</th><td class="us no">No</td><td class="no">No</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+            <tr><th scope="row">Game key mapping</th><td class="us yes">Yes (tap / hold)</td><td class="no">No</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+            <tr><th scope="row">Camera / second screen</th><td class="us yes">Yes</td><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
             <tr><th scope="row">Mirror inside the main window</th><td class="us no">No</td><td>—</td><td class="no">No</td><td class="yes">Yes</td></tr>
             <tr><th scope="row">License</th><td class="us">MIT, all free</td><td>Apache-2.0</td><td>Apache-2.0</td><td>Apache-2.0, some features paid</td></tr>
           </tbody>
@@ -330,18 +333,18 @@ mirrorpilot run "Morning app check" --json</code></pre>
       <div class="wins">
         <div class="card"><h3>Pick something else if you need…</h3><ul>
           <li><b>Mac or Linux</b>: all three others run there.</li>
-          <li><b>Gaming with keyboard and mouse</b>: QtScrcpy or Escrcpy.</li>
-          <li><b>Automations that tap images</b>: Escrcpy.</li>
-          <li><b>Camera or virtual-display mirroring</b>: scrcpy itself.</li>
+          <li><b>Phones inside one app window</b>: Escrcpy.</li>
+          <li><b>Richer game mapping</b> (more than tap and hold): QtScrcpy or Escrcpy.</li>
+          <li><b>Every scrcpy option</b>: scrcpy itself.</li>
         </ul></div>
         <div class="card"><h3>Pick MirrorPilot for…</h3><ul>
-          <li>A small, fast Windows app (5.8 MiB) with no browser engine inside.</li>
+          <li>A small, fast Windows app (about 6 MiB) with no browser engine inside.</li>
           <li>AI agents that can only act when you allow it.</li>
           <li>Scheduled automations, also usable from scripts.</li>
           <li>Everything free, with no paid tier.</li>
         </ul></div>
       </div>
-      <p class="note">Download sizes: official Windows x64 release files, download size per GitHub Releases API, 2026-12-11 (not measured by us). Memory and disk use of the other apps weren't measured, so they aren't shown. Full table, sources and method: <a href="https://github.com/Kokfu/adb-mirror/blob/main/docs/COMPARISON.md">COMPARISON.md</a>.</p>
+      <p class="note">Download sizes: official Windows x64 release files, download size per GitHub Releases API, 2026-12-11 (not measured by us). Memory and disk use of the other apps weren't measured, so they aren't shown. Full table, sources and method: <a href="https://github.com/Kokfu/mirrorpilot/blob/main/docs/COMPARISON.md">COMPARISON.md</a>.</p>
     </div>
   </section>
 
@@ -394,10 +397,10 @@ args = ["mcp"]</code></pre>
       <details><summary>My phone shows as "unauthorized".</summary><p>Unlock the phone and look for the "Allow USB debugging?" prompt. Tick <i>Always allow from this computer</i> and tap <b>Allow</b>. If no prompt appears, unplug and plug the cable back in, or turn USB debugging off and on.</p></details>
       <details><summary>I can see the screen but taps don't work (Xiaomi / Redmi / POCO).</summary><p>Xiaomi phones need a second switch: Developer options → <b>USB debugging (Security settings)</b>. Turn it on, then restart the phone once.</p></details>
       <details><summary>Can I use Wi-Fi instead of a cable?</summary><p>Yes. Plug in once and choose <b>⋯ → Switch to Wi-Fi</b> on the phone's card, then unplug. On Android 11+ you can skip the cable: <b>Add device → Pair with code</b>, using the code from the phone's <i>Wireless debugging</i> screen. Turn on <i>Smoother over Wi-Fi</i> in Settings if it feels laggy.</p></details>
-      <details><summary>How many phones can I run at once?</summary><p>The app itself uses about 45 MiB. Each mirrored phone adds a scrcpy window of roughly 62 MiB, and about 4 Mbit/s over Wi-Fi. Ten phones are fine on a normal PC; for more, use powered USB hubs and lower the resolution in Settings, or run automations without mirror windows from the command line.</p></details>
-      <details><summary>Can an AI agent do something I didn't allow?</summary><p>Not through MirrorPilot. While agents are paused, every action is refused. When allowed, they're limited by the switches on the AI Agents page (control, installs and automations, which phones). Every action is logged there. Found a way around it? Please <a href="https://github.com/Kokfu/adb-mirror/security/advisories/new">report it privately</a>.</p></details>
+      <details><summary>How many phones can I run at once?</summary><p>The app itself uses about 42 MiB. Each mirrored phone adds a scrcpy window of roughly 60–85 MiB (more on scrcpy 5, which uses less CPU), and about 4 Mbit/s over Wi-Fi. We measured up to three phones; by that estimate ten fit on a normal PC (about 0.7–0.9 GiB); for more, use powered USB hubs and lower the resolution in Settings, or run automations without mirror windows from the command line.</p></details>
+      <details><summary>Can an AI agent do something I didn't allow?</summary><p>Not through MirrorPilot. While agents are paused, every action is refused. When allowed, they're limited by the switches on the AI Agents page (control, installs and automations, which phones). Every action is logged there. Found a way around it? Please <a href="https://github.com/Kokfu/mirrorpilot/security/advisories/new">report it privately</a>.</p></details>
       <details><summary>Mac or Linux?</summary><p>Not yet; MirrorPilot is Windows-only. scrcpy, QtScrcpy and Escrcpy all run on Mac and Linux.</p></details>
-      <details><summary>Where is the full manual?</summary><p>See the <a href="https://github.com/Kokfu/adb-mirror/blob/main/GUIDE.md">guide</a> for every setting, keyboard shortcut, Wi-Fi tips and the full command list.</p></details>
+      <details><summary>Where is the full manual?</summary><p>See the <a href="https://github.com/Kokfu/mirrorpilot/blob/main/GUIDE.md">guide</a> for every setting, keyboard shortcut, Wi-Fi tips and the full command list.</p></details>
     </div>
   </section>
 </main>
@@ -405,7 +408,7 @@ args = ["mcp"]</code></pre>
 <footer>
   <div class="wrap">
     <span>MirrorPilot (formerly ADB Mirror) · MIT licence · built on <a href="https://github.com/Genymobile/scrcpy">scrcpy</a> and adb</span>
-    <span><a href="https://github.com/Kokfu/adb-mirror">Source</a> · <a href="https://github.com/Kokfu/adb-mirror/releases">Releases</a> · <a href="https://github.com/Kokfu/adb-mirror/issues/new/choose">Report a problem</a> · <a href="https://github.com/Kokfu/adb-mirror/blob/main/SECURITY.md">Security</a></span>
+    <span><a href="https://github.com/Kokfu/mirrorpilot">Source</a> · <a href="https://github.com/Kokfu/mirrorpilot/releases">Releases</a> · <a href="https://github.com/Kokfu/mirrorpilot/issues/new/choose">Report a problem</a> · <a href="https://github.com/Kokfu/mirrorpilot/blob/main/SECURITY.md">Security</a></span>
   </div>
 </footer>
 

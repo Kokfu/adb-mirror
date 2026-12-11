@@ -45,6 +45,17 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 4. **Quick keys** (`Unlock`, `Wake`, `Home`, `Back`, `Recent apps`), **Tap a button by its text** and **Scroll and turn pages** act on every included phone, mirrored or not.
 5. Click **`Stop controlling together`** to control each phone on its own again.
 
+### Game keys (keyboard → touch)
+
+Also on the **Group Control** page. A game key taps, or holds, one spot on the phone when you press a PC key while that phone's mirror window is in front.
+
+1. Mirror the phone and open **Group Control › Game keys**.
+2. Click **`Add key`**, click the spot in the phone's mirror window, then press the key to use (`Esc` cancels). The list shows where it taps, as a percentage of the screen, so it works at any window size.
+3. Tick **Hold** for keys that should keep the finger down while the key is held (moving, charging a shot).
+4. Turn on **Use game keys**. It starts **off** each time MirrorPilot opens, so your typing is never taken over by surprise.
+
+Keys you haven't set keep working as usual, and `Ctrl`/`Alt` shortcuts are left alone. Keep several layouts as **Key sets** (**`New set`**, **`Rename`**, **`Delete set`**). With **controlling together** on, every phone in the group follows. Key sets are saved in `keymaps.json` in the data folder.
+
 ---
 
 ## 4. Automations (No Coding)
@@ -59,9 +70,24 @@ Open **Automations** to build routines that run on several phones at once:
    - **Website**: opens a link in Chrome (skips browser and dual-app choosers).
    - **App or game**: opens an app by package name. Easiest: open the app on the phone and click **`Use Open App`** on the step, or **`Load apps from phone`** to pick from a list.
    - **Tap text** / **Tap if shown** / **Wait for text**: find buttons by their visible label, so they work on any screen size. *Tap if shown* skips quietly when the text isn't there (handy for pop-ups).
+   - **Tap picture**: for buttons with no text (game buttons, icons). Click **`Cut out…`**: MirrorPilot takes a screenshot of the first phone and you drag a box around the button. The step waits up to the time you set (10 s by default) for that picture to appear and taps its centre. It still finds the picture on phones with a different screen size. Tick **Skip if not seen** for optional pop-ups. Pictures are kept in the data folder's `pictures` folder.
    - **Scroll**, **Type**, **Key**, **Wait**, **Screenshot**. Reorder with **↑ ↓**, remove with **✕**.
 6. **Repeat** (1×–20×) and **Run every** (5–60 min) run it again automatically; **Export** / **Import** share it as JSON.
-7. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`.
+7. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`. Each save keeps the previous version as `automations.backup.json`.
+
+> **Going back to ADB Mirror 0.7?** 0.7 doesn't know the **Tap picture** step and would replace a file that contains one with its starter automations. Export your automations first, or copy `automations.for-0.7.json` (kept up to date by 0.8 while you use Tap picture, with those steps left out) over `automations.json` before you start 0.7.
+
+### Settings › Mirroring: what the mirror window shows
+
+| Setting | What it does | Needs |
+| :--- | :--- | :--- |
+| **Show: Phone screen** | The normal mirror (default). | |
+| **Show: Second screen** | Opens a new, empty virtual display on the phone. Launch apps on it without disturbing the phone's own screen. | scrcpy 3.0+ |
+| **Show: Camera** | Shows a phone camera instead of the screen. Control and screen-only options don't apply. | scrcpy 2.0+, Android 12+ |
+| **Sharper video (H.265)** | Better picture at the same bit rate. Not every phone can encode it; turn it off if the window stays black. | scrcpy 2.0+ |
+| **Lock the phone when its window closes** | Turns the phone's screen off when you close its mirror. | scrcpy 1.21+ |
+
+If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open).
 
 ---
 
@@ -200,11 +226,18 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | :--- | :--- |
 | Programs (`mirrorpilot*.exe`, `adb-mirror*.exe` launchers, `uninstall.ps1`) | `%LOCALAPPDATA%\Programs\MirrorPilot\` |
 | Options, device names, Wi-Fi addresses, encrypted notes/PINs | `%LOCALAPPDATA%\adb-mirror\config.json` |
-| Automations | `%LOCALAPPDATA%\adb-mirror\automations.json` |
+| Automations, and the previous version | `%LOCALAPPDATA%\adb-mirror\automations.json`, `automations.backup.json` |
+| Copy of your automations that 0.7 can read (only while you use Tap picture) | `%LOCALAPPDATA%\adb-mirror\automations.for-0.7.json` |
+| Pictures for Tap picture steps | `%LOCALAPPDATA%\adb-mirror\pictures\` |
+| Game key sets | `%LOCALAPPDATA%\adb-mirror\keymaps.json` |
 | Agent pause, permissions and activity log | `%LOCALAPPDATA%\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Live mirror sessions | `%LOCALAPPDATA%\adb-mirror\sessions.json` |
 | Per-phone `scrcpy` logs | `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log` |
 | Window size and theme | `%APPDATA%\ADB Mirror\` |
 | Screenshots | `%USERPROFILE%\Pictures\ADB Mirror\` |
+
+### If a settings or automations file can't be read
+
+MirrorPilot never overwrites a data file it can't read. It renames it to `<name>.unreadable-<date>-<time>` (UTC) in the data folder, carries on with default settings or the starter automations, and tells you: a banner on **Devices** (**`Open folder`** shows the file), a `"warnings"` list in `--json` replies, and a `Warning:` line on stderr. To get your data back, fix the JSON in that file (or send it with a bug report) and rename it back while MirrorPilot is closed. **`Dismiss`** hides the banner for that file.
 
 To uninstall, use **Settings › Apps › MirrorPilot**, or run `uninstall.ps1` in the program folder. It keeps your data unless you type `YES` (or pass `-RemoveData`).

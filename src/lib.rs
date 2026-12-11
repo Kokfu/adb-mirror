@@ -107,6 +107,109 @@ pub struct MirrorOptions {
     pub saved_wifi_hosts: Vec<String>,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    /// What the mirror window shows: the phone screen (default), a second virtual screen,
+    /// or a phone camera.
+    #[serde(default)]
+    pub video_source: VideoSource,
+    /// Ask scrcpy for H.265 video (sharper at the same bit rate; not every phone encodes it).
+    #[serde(default)]
+    pub h265: bool,
+    /// Lock (turn off) the phone screen when its mirror window closes.
+    #[serde(default)]
+    pub lock_on_close: bool,
+}
+
+/// What a mirror window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoSource {
+    /// The phone's own screen.
+    #[default]
+    Screen,
+    /// A new virtual display (scrcpy 3.0+): a second screen you can open apps on.
+    NewDisplay,
+    /// A phone camera (scrcpy 2.0+, Android 12+). Control and screen options don't apply.
+    Camera,
+}
+
+/// Oldest scrcpy (major, minor) that understands each optional flag.
+pub const SCRCPY_FOR_CAMERA: (u32, u32) = (2, 0);
+pub const SCRCPY_FOR_NEW_DISPLAY: (u32, u32) = (3, 0);
+pub const SCRCPY_FOR_H265: (u32, u32) = (2, 0);
+pub const SCRCPY_FOR_LOCK_ON_CLOSE: (u32, u32) = (1, 21);
+
+/// scrcpy flags for the optional Settings switches. A switch the installed scrcpy is too
+/// old for (when its version is known) is left out, so the mirror still opens.
+pub fn optional_feature_args(opts: &MirrorOptions, scrcpy: Option<(u32, u32)>) -> Vec<String> {
+    let supports = |need: (u32, u32)| scrcpy.is_none_or(|v| v >= need);
+    let mut args = Vec::new();
+    match opts.video_source {
+        VideoSource::Screen => {}
+        VideoSource::NewDisplay if supports(SCRCPY_FOR_NEW_DISPLAY) => {
+            args.push("--new-display".to_string())
+        }
+        VideoSource::Camera if supports(SCRCPY_FOR_CAMERA) => {
+            args.push("--video-source=camera".to_string())
+        }
+        _ => {}
+    }
+    if opts.h265 && supports(SCRCPY_FOR_H265) {
+        args.push("--video-codec=h265".to_string());
+    }
+    if opts.lock_on_close
+        && opts.video_source != VideoSource::Camera
+        && supports(SCRCPY_FOR_LOCK_ON_CLOSE)
+    {
+        args.push("--power-off-on-close".to_string());
+    }
+    args
+}
+
+/// True when the mirror will show a camera, so phone-screen options must be left out.
+fn shows_camera(opts: &MirrorOptions, scrcpy: Option<(u32, u32)>) -> bool {
+    opts.video_source == VideoSource::Camera
+        && scrcpy.is_none_or(|v| v >= SCRCPY_FOR_CAMERA)
+}
+
+/// Parses `scrcpy --version` output ("scrcpy 4.1 <https://...>") into (major, minor).
+pub fn parse_scrcpy_version(first_line: &str) -> Option<(u32, u32)> {
+    let ver = first_line.split_whitespace().nth(1)?;
+    let mut parts = ver.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts
+        .next()
+        .map(|m| m.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(0);
+    Some((major, minor))
+}
+
+/// Installed scrcpy version, asked once per scrcpy path and remembered for this process.
+pub fn scrcpy_version() -> Option<(u32, u32)> {
+    type Cached = Option<(PathBuf, Option<(u32, u32)>)>;
+    static CACHE: Mutex<Cached> = Mutex::new(None);
+    let path = find_scrcpy()?;
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((p, v)) = cache.as_ref() {
+            if *p == path {
+                return *v;
+            }
+        }
+    }
+    let version = new_hidden_command(&path)
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()
+                .and_then(parse_scrcpy_version)
+        });
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((path, version));
+    }
+    version
 }
 
 impl Default for MirrorOptions {
@@ -128,6 +231,9 @@ impl Default for MirrorOptions {
             device_notes: HashMap::new(),
             saved_wifi_hosts: Vec::new(),
             extra_args: Vec::new(),
+            video_source: VideoSource::Screen,
+            h265: false,
+            lock_on_close: false,
         }
     }
 }
@@ -1240,6 +1346,13 @@ pub fn start_mirror(
 
     let transport = infer_transport(serial);
     let is_wifi = transport == Transport::Wifi;
+    let version = if opts.video_source != VideoSource::Screen || opts.h265 || opts.lock_on_close {
+        scrcpy_version()
+    } else {
+        None
+    };
+    // A camera view has no phone screen to keep awake, turn off or type into.
+    let camera = shows_camera(opts, version);
 
     let mut args: Vec<String> = vec![
         "-s".to_string(),
@@ -1264,10 +1377,10 @@ pub fn start_mirror(
     if opts.always_on_top {
         args.push("--always-on-top".to_string());
     }
-    if opts.stay_awake && transport == Transport::Usb {
+    if opts.stay_awake && transport == Transport::Usb && !camera {
         args.push("--stay-awake".to_string());
     }
-    if opts.turn_screen_off {
+    if opts.turn_screen_off && !camera {
         args.push("--turn-screen-off".to_string());
     }
     if opts.no_audio || (is_wifi && opts.wifi_optimize) {
@@ -1276,9 +1389,10 @@ pub fn start_mirror(
     if opts.borderless {
         args.push("--window-borderless".to_string());
     }
-    if opts.keyboard_uhid {
+    if opts.keyboard_uhid && !camera {
         args.push("--keyboard=uhid".to_string());
     }
+    args.extend(optional_feature_args(opts, version));
 
     // Apply Wi-Fi auto-optimization defaults if user hasn't picked a stricter cap
     let effective_max_size = if is_wifi && opts.wifi_optimize {
@@ -3050,5 +3164,55 @@ mod tests {
         assert_eq!(dec, "secret-1234");
         // Plaintext fallback still works for legacy configs
         assert_eq!(decrypt_note_dpapi("legacy-pin"), "legacy-pin");
+    }
+
+    #[test]
+    fn scrcpy_version_line_is_parsed() {
+        assert_eq!(parse_scrcpy_version("scrcpy 4.1 <https://github.com/Genymobile/scrcpy>"), Some((4, 1)));
+        assert_eq!(parse_scrcpy_version("scrcpy 5.0.1 <https://x>"), Some((5, 0)));
+        assert_eq!(parse_scrcpy_version("scrcpy 3.3-rc1"), Some((3, 3)));
+        assert_eq!(parse_scrcpy_version("scrcpy 2 <x>"), Some((2, 0)));
+        assert_eq!(parse_scrcpy_version("garbage"), None);
+    }
+
+    #[test]
+    fn optional_switches_map_to_scrcpy_flags() {
+        let mut o = MirrorOptions::default();
+        assert!(optional_feature_args(&o, Some((5, 0))).is_empty(), "all off by default");
+        o.video_source = VideoSource::NewDisplay;
+        o.h265 = true;
+        o.lock_on_close = true;
+        assert_eq!(
+            optional_feature_args(&o, Some((5, 0))),
+            ["--new-display", "--video-codec=h265", "--power-off-on-close"]
+        );
+        // Too old for a second screen: left out so the mirror still opens.
+        assert_eq!(
+            optional_feature_args(&o, Some((2, 4))),
+            ["--video-codec=h265", "--power-off-on-close"]
+        );
+        // Unknown version: trust the setting.
+        assert_eq!(optional_feature_args(&o, None).len(), 3);
+        o.video_source = VideoSource::Camera;
+        assert_eq!(
+            optional_feature_args(&o, Some((4, 1))),
+            ["--video-source=camera", "--video-codec=h265"],
+            "locking the phone makes no sense for a camera view"
+        );
+        assert!(shows_camera(&o, Some((4, 1))));
+        assert!(!shows_camera(&o, Some((1, 25))));
+    }
+
+    #[test]
+    fn old_configs_load_with_switches_off() {
+        let o: MirrorOptions = serde_json::from_str(
+            r#"{"always_on_top":false,"stay_awake":true,"turn_screen_off":false,"no_audio":false,
+                "borderless":false,"max_size":null,"max_fps":60,"bit_rate":null}"#,
+        )
+        .unwrap();
+        assert_eq!(o.video_source, VideoSource::Screen);
+        assert!(!o.h265 && !o.lock_on_close);
+        let json = serde_json::to_string(&MirrorOptions { video_source: VideoSource::NewDisplay, ..o }).unwrap();
+        assert!(json.contains(r#""video_source":"new_display""#));
     }
 }

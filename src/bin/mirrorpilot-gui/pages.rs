@@ -321,6 +321,9 @@ impl MirrorApp {
                     ui.add_space(2.0);
                 }
                 widgets::hdivider(ui);
+                changed |= self.optional_mirror_settings(ui);
+                let o = &mut self.options;
+                widgets::hdivider(ui);
                 changed |= widgets::setting_row(
                     ui,
                     "Picture size",
@@ -478,3 +481,78 @@ impl MirrorApp {
         }
     }
 }
+
+impl MirrorApp {
+    /// What to show (screen / second screen / camera), H.265 and lock-on-close. Each says
+    /// when the installed scrcpy is too old for it; those are then left out of new mirrors.
+    fn optional_mirror_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        use adb_mirror::{
+            VideoSource, SCRCPY_FOR_CAMERA, SCRCPY_FOR_H265, SCRCPY_FOR_LOCK_ON_CLOSE,
+            SCRCPY_FOR_NEW_DISPLAY,
+        };
+        let version = self.scrcpy_version;
+        let too_old = |need: (u32, u32)| version.is_some_and(|v| v < need);
+        let needs = |need: (u32, u32)| format!("Needs scrcpy {}.{} or newer.", need.0, need.1);
+        let o = &mut self.options;
+        let mut changed = false;
+
+        let (source_desc, source_need) = match o.video_source {
+            VideoSource::Screen => ("The phone's own screen.", None),
+            VideoSource::NewDisplay => (
+                "A second, empty phone screen just for the PC: open apps there while you keep using the phone.",
+                Some(SCRCPY_FOR_NEW_DISPLAY),
+            ),
+            VideoSource::Camera => (
+                "The phone's camera (Android 12 or newer). You can't tap or type in this view.",
+                Some(SCRCPY_FOR_CAMERA),
+            ),
+        };
+        let source_desc = match source_need {
+            Some(n) if too_old(n) => format!("{source_desc} {}", needs(n)),
+            _ => source_desc.to_string(),
+        };
+        changed |= widgets::setting_row(ui, "Show", &source_desc, |ui| {
+            let mut c = false;
+            let label = |v: VideoSource| match v {
+                VideoSource::Screen => "Phone screen",
+                VideoSource::NewDisplay => "Second screen",
+                VideoSource::Camera => "Camera",
+            };
+            egui::ComboBox::from_id_salt("video_source")
+                .selected_text(label(o.video_source))
+                .width(140.0)
+                .show_ui(ui, |ui| {
+                    for v in [VideoSource::Screen, VideoSource::NewDisplay, VideoSource::Camera] {
+                        c |= ui.selectable_value(&mut o.video_source, v, label(v)).changed();
+                    }
+                });
+            c
+        });
+        ui.add_space(2.0);
+        let rows: [(&str, &str, (u32, u32), &mut bool); 2] = [
+            (
+                "Sharper video (H.265)",
+                "Better picture at the same Wi-Fi speed. Turn off if a phone shows a black window.",
+                SCRCPY_FOR_H265,
+                &mut o.h265,
+            ),
+            (
+                "Lock the phone when its window closes",
+                "Turns the phone screen off as you close the mirror.",
+                SCRCPY_FOR_LOCK_ON_CLOSE,
+                &mut o.lock_on_close,
+            ),
+        ];
+        for (title, desc, need, val) in rows {
+            let desc = if too_old(need) {
+                format!("{desc} {}", needs(need))
+            } else {
+                desc.to_string()
+            };
+            changed |= widgets::setting_row(ui, title, &desc, |ui| widgets::switch(ui, val).changed());
+            ui.add_space(2.0);
+        }
+        changed
+    }
+}
+

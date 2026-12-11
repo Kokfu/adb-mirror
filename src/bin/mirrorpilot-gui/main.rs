@@ -113,6 +113,7 @@ enum WorkerEvent {
         device_notes: HashMap<String, String>,
         adb_ready: bool,
         scrcpy_ready: bool,
+        scrcpy_version: Option<(u32, u32)>,
     },
     Toast {
         ok: bool,
@@ -201,6 +202,8 @@ struct MirrorApp {
     auto_mirrored_once: bool,
     adb_ready: bool,
     scrcpy_ready: bool,
+    /// Installed scrcpy (major, minor), when known; gates the optional Settings switches.
+    scrcpy_version: Option<(u32, u32)>,
 }
 
 impl MirrorApp {
@@ -233,6 +236,7 @@ impl MirrorApp {
                     device_notes: cfg.device_notes,
                     adb_ready: find_adb().is_some(),
                     scrcpy_ready: find_scrcpy().is_some(),
+                    scrcpy_version: adb_mirror::scrcpy_version(),
                 });
             };
 
@@ -659,6 +663,7 @@ impl MirrorApp {
             auto_mirrored_once: false,
             adb_ready: find_adb().is_some(),
             scrcpy_ready: find_scrcpy().is_some(),
+            scrcpy_version: None,
         }
     }
 
@@ -738,7 +743,9 @@ impl MirrorApp {
                     device_notes,
                     adb_ready,
                     scrcpy_ready,
+                    scrcpy_version,
                 } => {
+                    self.scrcpy_version = scrcpy_version;
                     self.options.saved_wifi_hosts = saved_wifi_hosts;
                     if self.editing_serial.is_none() {
                         self.options.device_aliases = device_aliases;

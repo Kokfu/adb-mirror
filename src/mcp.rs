@@ -459,9 +459,18 @@ fn call_tool_scoped(
                 json!({ "serial": serial, "logcat": text }),
             ))
         }
-        "list_automations" => Ok(ToolOutcome::json(
-            json!({ "automations": load_automations() }),
-        )),
+        "list_automations" => {
+            let mut body = json!({ "automations": load_automations() });
+            // Tell the agent (and so the user) when the automations file couldn't be read.
+            let warnings: Vec<String> = crate::take_data_warnings()
+                .into_iter()
+                .map(|w| w.message)
+                .collect();
+            if !warnings.is_empty() {
+                body["warnings"] = json!(warnings);
+            }
+            Ok(ToolOutcome::json(body))
+        }
         "start_mirror" => {
             let opts = load_config();
             let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);

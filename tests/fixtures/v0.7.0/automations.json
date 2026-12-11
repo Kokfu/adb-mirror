@@ -1,0 +1,187 @@
+{
+  "automations": [
+    {
+      "id": "template-browse-rust",
+      "name": "Browse Website & Scroll",
+      "description": "Wakes & unlocks phones, opens Wikipedia in Chrome, waits for load, scrolls smoothly, and saves screenshots.",
+      "repeat": 1,
+      "schedule_mins": 0,
+      "excluded_serials": [],
+      "steps": [
+        {
+          "kind": "unlock",
+          "pin": ""
+        },
+        {
+          "kind": "open_url",
+          "url": "https://en.m.wikipedia.org/wiki/Rust_(programming_language)",
+          "browser": "chrome"
+        },
+        {
+          "kind": "wait_text",
+          "query": "Rust",
+          "timeout_secs": 15
+        },
+        {
+          "kind": "scroll",
+          "direction": "up"
+        },
+        {
+          "kind": "wait",
+          "ms": 800
+        },
+        {
+          "kind": "scroll",
+          "direction": "up"
+        },
+        {
+          "kind": "wait",
+          "ms": 800
+        },
+        {
+          "kind": "scroll",
+          "direction": "down"
+        },
+        {
+          "kind": "wait",
+          "ms": 600
+        },
+        {
+          "kind": "screenshot"
+        }
+      ]
+    },
+    {
+      "id": "template-open-chrome-search",
+      "name": "Open Google & Screenshot",
+      "description": "Wakes & unlocks phones, opens Google in Chrome, pauses, and captures screenshots.",
+      "repeat": 1,
+      "schedule_mins": 0,
+      "excluded_serials": [],
+      "steps": [
+        {
+          "kind": "unlock",
+          "pin": ""
+        },
+        {
+          "kind": "open_url",
+          "url": "https://www.google.com",
+          "browser": "chrome"
+        },
+        {
+          "kind": "wait",
+          "ms": 2500
+        },
+        {
+          "kind": "screenshot"
+        }
+      ]
+    },
+    {
+      "id": "template-home-reset",
+      "name": "Clean Return Home",
+      "description": "Wakes & unlocks phones, returns to Home screen, and flips cleanly to Page 2 and back.",
+      "repeat": 1,
+      "schedule_mins": 0,
+      "excluded_serials": [],
+      "steps": [
+        {
+          "kind": "unlock",
+          "pin": ""
+        },
+        {
+          "kind": "press_key",
+          "keycode": "HOME"
+        },
+        {
+          "kind": "wait",
+          "ms": 700
+        },
+        {
+          "kind": "scroll",
+          "direction": "left"
+        },
+        {
+          "kind": "wait",
+          "ms": 700
+        },
+        {
+          "kind": "scroll",
+          "direction": "right"
+        }
+      ]
+    },
+    {
+      "id": "custom-every-step",
+      "name": "Every 0.7 step",
+      "description": "Uses each step kind v0.7.0 knows.",
+      "repeat": 2,
+      "schedule_mins": 30,
+      "excluded_serials": [
+        "FAKE0002"
+      ],
+      "steps": [
+        {
+          "kind": "unlock",
+          "pin": "0000"
+        },
+        {
+          "kind": "open_url",
+          "url": "https://example.com",
+          "browser": ""
+        },
+        {
+          "kind": "launch_app",
+          "package": "com.android.settings"
+        },
+        {
+          "kind": "tap_text",
+          "query": "Wi-Fi",
+          "exact": true
+        },
+        {
+          "kind": "if_text_tap",
+          "query": "Allow",
+          "exact": false
+        },
+        {
+          "kind": "wait_text",
+          "query": "Done",
+          "timeout_secs": 20
+        },
+        {
+          "kind": "scroll",
+          "direction": "down"
+        },
+        {
+          "kind": "tap_pos",
+          "nx": 0.5,
+          "ny": 0.25
+        },
+        {
+          "kind": "swipe_pos",
+          "nx1": 0.5,
+          "ny1": 0.8,
+          "nx2": 0.5,
+          "ny2": 0.2,
+          "duration_ms": 300
+        },
+        {
+          "kind": "type_text",
+          "text": "hello"
+        },
+        {
+          "kind": "press_key",
+          "keycode": "BACK"
+        },
+        {
+          "kind": "wait",
+          "ms": 500
+        },
+        {
+          "kind": "screenshot"
+        }
+      ]
+    }
+  ]
+}

@@ -5,7 +5,7 @@
 //! target devices concurrently with live progress reporting and instant cancellation.
 
 use crate::{
-    app_data_dir, atomic_write, broadcast_click_text, broadcast_keyevent, broadcast_launch_app,
+    app_data_dir, atomic_write, check_before_overwrite, read_data_file, DataFile, broadcast_click_text, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized, broadcast_tap_normalized,
     broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
     new_hidden_command, screenshot_png, BroadcastResult,
@@ -13,7 +13,7 @@ use crate::{
 use crate::imagematch::{self, Gray};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -194,7 +194,7 @@ impl AutomationStep {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Automation {
     pub id: String,
     pub name: String,
@@ -318,24 +318,90 @@ pub fn default_starter_automations() -> Vec<Automation> {
     ]
 }
 
+/// Copy of `automations.json` as it was before the last save that changed it.
+pub const BACKUP_FILE: &str = "automations.backup.json";
+/// Copy that MirrorPilot/ADB Mirror 0.7 can read, written only while an automation uses a
+/// step 0.7 doesn't know ("Tap picture"); those steps are left out of it.
+pub const FOR_07_FILE: &str = "automations.for-0.7.json";
+
 pub fn load_automations() -> Vec<Automation> {
-    let path = automations_path();
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(store) = serde_json::from_str::<AutomationStore>(&raw) {
-            return store.automations;
+    load_automations_from(&automations_path())
+}
+
+/// Reads automations from `path`. A fresh profile gets the starter set. A file that can't
+/// be read is moved aside (never overwritten) and the starters are used, with a warning.
+pub(crate) fn load_automations_from(path: &Path) -> Vec<Automation> {
+    match read_data_file::<AutomationStore>(path, "Automations", "the starter automations are in use") {
+        DataFile::Loaded(store) => store.automations,
+        DataFile::Missing | DataFile::SetAside { .. } => {
+            let starters = default_starter_automations();
+            let _ = save_automations_to(path, &starters);
+            starters
         }
     }
-    let starters = default_starter_automations();
-    let _ = save_automations(&starters);
-    starters
 }
 
 pub fn save_automations(list: &[Automation]) -> Result<(), String> {
+    save_automations_to(&automations_path(), list)
+}
+
+/// Saves automations. Before replacing the file it copies the current version to
+/// [`BACKUP_FILE`], and it keeps [`FOR_07_FILE`] in step for going back to 0.7.
+pub(crate) fn save_automations_to(path: &Path, list: &[Automation]) -> Result<(), String> {
     let store = AutomationStore {
         automations: list.to_vec(),
     };
     let json = serde_json::to_string_pretty(&store).map_err(|e| e.to_string())?;
-    atomic_write(&automations_path(), json.as_bytes())
+    let previous = check_before_overwrite::<AutomationStore>(path, "Automations")?;
+    if let Some(prev) = previous {
+        if prev != json.as_bytes() {
+            atomic_write(&path.with_file_name(BACKUP_FILE), &prev)?;
+        }
+    }
+    atomic_write(path, json.as_bytes())?;
+    let for_07 = path.with_file_name(FOR_07_FILE);
+    match readable_by_07(list) {
+        Some(old) => {
+            let json = serde_json::to_string_pretty(&AutomationStore { automations: old })
+                .map_err(|e| e.to_string())?;
+            atomic_write(&for_07, json.as_bytes())?;
+        }
+        None => {
+            let _ = fs::remove_file(&for_07);
+        }
+    }
+    Ok(())
+}
+
+/// True for steps that version 0.7 can't read (one such step makes 0.7 discard the file).
+fn is_new_in_08(step: &AutomationStep) -> bool {
+    matches!(step, AutomationStep::TapImage { .. })
+}
+
+/// The list without steps 0.7 can't read, or `None` when the list needs no changes.
+fn readable_by_07(list: &[Automation]) -> Option<Vec<Automation>> {
+    if !list.iter().any(|a| a.steps.iter().any(is_new_in_08)) {
+        return None;
+    }
+    Some(
+        list.iter()
+            .map(|a| {
+                let mut a = a.clone();
+                let before = a.steps.len();
+                a.steps.retain(|s| !is_new_in_08(s));
+                let removed = before - a.steps.len();
+                if removed > 0 {
+                    let note = format!("[{removed} Tap picture step(s) left out for version 0.7]");
+                    a.description = if a.description.is_empty() {
+                        note
+                    } else {
+                        format!("{} {note}", a.description)
+                    };
+                }
+                a
+            })
+            .collect(),
+    )
 }
 
 /// Extracts the foreground package name from `dumpsys window` output across Android 10–15 OEMs.
@@ -677,6 +743,135 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::{data_warnings_snapshot, set_aside_data_files_in_for_tests as set_aside_in};
+
+    fn auto_test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mirrorpilot-auto-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// automations.json written by v0.7.0 (its starter set), plus one automation that uses
+    /// every step kind v0.7.0 knows. v0.7.0 itself reads this file without changes.
+    const V070_AUTOMATIONS: &str = include_str!("../tests/fixtures/v0.7.0/automations.json");
+
+    /// Step kinds v0.7.0 can read; any other kind makes it discard the whole file.
+    const V070_KINDS: &[&str] = &[
+        "unlock", "open_url", "launch_app", "tap_text", "if_text_tap", "wait_text", "scroll",
+        "tap_pos", "swipe_pos", "type_text", "press_key", "wait", "screenshot",
+    ];
+
+    fn picture_step() -> AutomationStep {
+        AutomationStep::TapImage {
+            image: "ok-button.png".into(),
+            timeout_secs: 10,
+            optional: false,
+        }
+    }
+
+    #[test]
+    fn v070_automations_load_unchanged() {
+        let dir = auto_test_dir("v070");
+        let path = dir.join("automations.json");
+        fs::write(&path, V070_AUTOMATIONS).unwrap();
+        let list = load_automations_from(&path);
+        assert_eq!(list.len(), 4);
+        assert_eq!(list[3].name, "Every 0.7 step");
+        assert_eq!(list[3].steps.len(), 13);
+        assert_eq!((list[3].repeat, list[3].schedule_mins), (2, 30));
+        assert_eq!(list[3].excluded_serials, vec!["FAKE0002".to_string()]);
+        assert!(set_aside_in(&dir).is_empty());
+        // Loading didn't rewrite it, and saving it again gives the same JSON.
+        assert_eq!(fs::read_to_string(&path).unwrap(), V070_AUTOMATIONS);
+        save_automations_to(&path, &list).unwrap();
+        let original: serde_json::Value = serde_json::from_str(V070_AUTOMATIONS).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, original);
+        assert!(!dir.join(FOR_07_FILE).exists(), "nothing 0.7 can't read");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_automations_are_set_aside_and_starters_used() {
+        let dir = auto_test_dir("bad");
+        let path = dir.join("automations.json");
+        // A step kind this version doesn't know, as a newer version might write.
+        let bad = r#"{ "automations": [ { "id": "a", "name": "Mine", "steps": [ { "kind": "from_the_future" } ] } ] }"#;
+        fs::write(&path, bad).unwrap();
+        let list = load_automations_from(&path);
+        assert_eq!(list, default_starter_automations());
+        let kept = set_aside_in(&dir);
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].starts_with("automations.json.unreadable-"), "{kept:?}");
+        assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), bad);
+        assert!(
+            data_warnings_snapshot().iter().any(|w| w.kept_as.as_deref() == Some(kept[0].as_str())
+                && w.message.contains("starter automations are in use")),
+            "a warning names the kept file"
+        );
+        // The starters were saved in its place.
+        let store: AutomationStore =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(store.automations, default_starter_automations());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_keeps_a_backup_of_the_previous_version() {
+        let dir = auto_test_dir("backup");
+        let path = dir.join("automations.json");
+        let backup = dir.join(BACKUP_FILE);
+        let mut list = default_starter_automations();
+        save_automations_to(&path, &list).unwrap();
+        assert!(!backup.exists(), "no earlier version yet");
+        let first = fs::read(&path).unwrap();
+
+        list[0].name = "Renamed".into();
+        save_automations_to(&path, &list).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), first);
+
+        // Saving the same list again keeps the useful backup.
+        save_automations_to(&path, &list).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), first);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_for_07_leaves_out_picture_steps() {
+        let dir = auto_test_dir("for07");
+        let path = dir.join("automations.json");
+        let for_07 = dir.join(FOR_07_FILE);
+        let mut list = default_starter_automations();
+        list[2].steps.insert(1, picture_step());
+        save_automations_to(&path, &list).unwrap();
+
+        let raw = fs::read_to_string(&for_07).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        for a in value["automations"].as_array().unwrap() {
+            for step in a["steps"].as_array().unwrap() {
+                let kind = step["kind"].as_str().unwrap();
+                assert!(V070_KINDS.contains(&kind), "{kind}");
+            }
+        }
+        let old: AutomationStore = serde_json::from_str(&raw).unwrap();
+        assert_eq!(old.automations[0], list[0]);
+        assert_eq!(old.automations[2].steps.len(), list[2].steps.len() - 1);
+        assert!(old.automations[2].description.contains("Tap picture"));
+        // The real file still has the picture step.
+        assert_eq!(load_automations_from(&path), list);
+
+        // Without picture steps the main file is readable by 0.7, so the copy goes away.
+        list[2].steps.remove(1);
+        save_automations_to(&path, &list).unwrap();
+        assert!(!for_07.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_automation_roundtrip_json() {

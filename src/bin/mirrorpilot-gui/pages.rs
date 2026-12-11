@@ -255,6 +255,15 @@ impl MirrorApp {
                         theme_changed
                     },
                 );
+                ui.add_space(2.0);
+                if widgets::setting_row(
+                    ui,
+                    "Live previews on phone cards",
+                    "A small picture of each phone's screen on the Devices page, refreshed about every 10 seconds while you're there. Uses a little Wi-Fi and phone battery.",
+                    |ui| widgets::switch(ui, &mut self.options.card_previews).changed(),
+                ) {
+                    self.persist_options();
+                }
             });
             ui.add_space(12.0);
 

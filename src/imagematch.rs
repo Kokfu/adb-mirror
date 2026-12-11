@@ -110,6 +110,34 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((w, h, rgba))
 }
 
+/// Shrinks an RGBA picture to fit inside `max_w` × `max_h` (keeping its shape), averaging pixels.
+pub fn shrink_rgba(w: u32, h: u32, rgba: &[u8], max_w: u32, max_h: u32) -> (u32, u32, Vec<u8>) {
+    let f = (max_w as f32 / w as f32).min(max_h as f32 / h as f32).min(1.0);
+    let (nw, nh) = (((w as f32 * f).round() as u32).max(1), ((h as f32 * f).round() as u32).max(1));
+    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    for dy in 0..nh {
+        let y0 = dy * h / nh;
+        let y1 = ((dy + 1) * h / nh).max(y0 + 1).min(h);
+        for dx in 0..nw {
+            let x0 = dx * w / nw;
+            let x1 = ((dx + 1) * w / nw).max(x0 + 1).min(w);
+            let mut acc = [0u32; 4];
+            for y in y0..y1 {
+                let row = (y * w) as usize * 4;
+                for x in x0..x1 {
+                    let i = row + x as usize * 4;
+                    for c in 0..4 {
+                        acc[c] += rgba[i + c] as u32;
+                    }
+                }
+            }
+            let n = (y1 - y0) * (x1 - x0);
+            out.extend(acc.iter().map(|v| (v / n) as u8));
+        }
+    }
+    (nw, nh, out)
+}
+
 /// Decodes a PNG to grayscale, with the screen short side it was taken from, if recorded.
 pub fn decode_png_gray(bytes: &[u8]) -> Result<(Gray, Option<u32>), String> {
     let mut dec = png::Decoder::new(Cursor::new(bytes));
@@ -461,6 +489,14 @@ mod tests {
         assert_eq!(short, Some(1080));
         let (w, h, rgba) = decode_png_rgba(&png).unwrap();
         assert_eq!((w, h, rgba.len()), (33, 21, 33 * 21 * 4));
+    }
+
+    #[test]
+    fn shrinking_keeps_the_shape_and_averages() {
+        let rgba: Vec<u8> = (0..4 * 4).flat_map(|i| [if i % 2 == 0 { 0 } else { 200 }, 10, 20, 255]).collect();
+        let (w, h, px) = shrink_rgba(4, 4, &rgba, 2, 10);
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(&px[..4], &[100, 10, 20, 255]);
     }
 
     #[test]

@@ -213,10 +213,17 @@ struct MirrorApp {
     /// Saved pictures for "Tap picture" steps, and the cut-out window when open.
     pictures: Vec<String>,
     picture_cap: Option<pictures::PictureCapture>,
+    /// Live previews on device cards (Settings > Appearance), refreshed one phone at a time.
+    previews: HashMap<String, egui::TextureHandle>,
+    preview_last: HashMap<String, Instant>,
+    preview_busy: bool,
+    preview_tx: Sender<(String, Option<egui::ColorImage>)>,
+    preview_rx: Receiver<(String, Option<egui::ColorImage>)>,
 }
 
 impl MirrorApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let (preview_tx, preview_rx) = mpsc::channel();
         let theme_choice = cc
             .storage
             .and_then(|s| s.get_string(THEME_KEY))
@@ -678,6 +685,11 @@ impl MirrorApp {
             renaming_profile: None,
             pictures: adb_mirror::imagematch::list_pictures(),
             picture_cap: None,
+            previews: HashMap::new(),
+            preview_last: HashMap::new(),
+            preview_busy: false,
+            preview_tx,
+            preview_rx,
         }
     }
 

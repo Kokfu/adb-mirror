@@ -95,6 +95,9 @@ pub struct MirrorOptions {
     pub bit_rate: Option<String>,
     #[serde(default)]
     pub auto_mirror_on_launch: bool,
+    /// Small, slowly refreshed pictures of each phone's screen on the Devices page.
+    #[serde(default)]
+    pub card_previews: bool,
     #[serde(default)]
     pub keyboard_uhid: bool,
     #[serde(default = "default_true")]
@@ -226,6 +229,7 @@ impl Default for MirrorOptions {
             max_fps: Some(60),
             bit_rate: None,
             auto_mirror_on_launch: false,
+            card_previews: false,
             keyboard_uhid: false,
             wifi_optimize: true,
             auto_reconnect: true,

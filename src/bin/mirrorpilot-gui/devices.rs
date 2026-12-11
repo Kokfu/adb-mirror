@@ -34,7 +34,64 @@ enum CardAction {
 const CARD_MIN_W: f32 = 300.0;
 
 impl MirrorApp {
+    /// Keeps the card previews fresh: one phone at a time, each at most every
+    /// `PREVIEW_EVERY`, only while this page is drawn and the setting is on.
+    fn refresh_previews(&mut self, ctx: &egui::Context) {
+        if !self.options.card_previews {
+            if !self.previews.is_empty() || !self.preview_last.is_empty() {
+                self.previews.clear();
+                self.preview_last.clear();
+            }
+            while self.preview_rx.try_recv().is_ok() {}
+            self.preview_busy = false;
+            return;
+        }
+        while let Ok((serial, img)) = self.preview_rx.try_recv() {
+            self.preview_busy = false;
+            self.preview_last.insert(serial.clone(), Instant::now());
+            if let Some(img) = img {
+                match self.previews.get_mut(&serial) {
+                    Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                    None => {
+                        let tex = ctx.load_texture(format!("preview-{serial}"), img, egui::TextureOptions::LINEAR);
+                        self.previews.insert(serial, tex);
+                    }
+                }
+            }
+        }
+        let online: HashSet<&str> = self.devices.iter().filter(|d| d.online).map(|d| d.serial.as_str()).collect();
+        self.previews.retain(|s, _| online.contains(s.as_str()));
+        if !self.preview_busy {
+            let due = self
+                .devices
+                .iter()
+                .filter(|d| d.online)
+                .map(|d| (d, self.preview_last.get(&d.serial)))
+                .filter(|(_, last)| last.is_none_or(|t| t.elapsed() >= PREVIEW_EVERY))
+                .min_by_key(|(_, last)| last.map(|t| t.elapsed()).map(std::cmp::Reverse))
+                .map(|(d, _)| d.serial.clone());
+            if let Some(serial) = due {
+                self.preview_busy = true;
+                let tx = self.preview_tx.clone();
+                let ctx = ctx.clone();
+                thread::spawn(move || {
+                    let img = adb_mirror::screenshot_png(&serial)
+                        .and_then(|png| adb_mirror::imagematch::decode_png_rgba(&png))
+                        .ok()
+                        .map(|(w, h, rgba)| {
+                            let (w, h, small) = adb_mirror::imagematch::shrink_rgba(w, h, &rgba, 80, 144);
+                            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &small)
+                        });
+                    let _ = tx.send((serial, img));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
     pub(super) fn devices_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.refresh_previews(ctx);
         let p = theme::pal(ctx);
         let online: Vec<&DeviceInfo> = self.devices.iter().filter(|d| d.online).collect();
         let ready_unmirrored = online.iter().filter(|d| !d.mirroring).count();
@@ -355,7 +412,7 @@ impl MirrorApp {
 
             // Header: thumbnail, name + facts, selection box.
             ui.horizontal_top(|ui| {
-                let thumb = phone_thumb(ui, p, dev);
+                let thumb = phone_thumb(ui, p, dev, self.previews.get(&dev.serial));
                 let mut tip = String::new();
                 if let Some((w, h)) = dev.screen_size {
                     tip.push_str(&format!("Screen {w}×{h}"));
@@ -964,7 +1021,15 @@ fn status_of(dev: &DeviceInfo) -> (Tone, &'static str) {
     }
 }
 
-fn phone_thumb(ui: &mut egui::Ui, p: &Palette, dev: &DeviceInfo) -> egui::Response {
+/// How often each phone's card preview may refresh.
+const PREVIEW_EVERY: Duration = Duration::from_secs(10);
+
+fn phone_thumb(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    dev: &DeviceInfo,
+    preview: Option<&egui::TextureHandle>,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(44.0, 78.0), Sense::hover());
     let fill = if p.dark {
         Color32::from_rgb(0x15, 0x23, 0x3A)
@@ -985,7 +1050,20 @@ fn phone_thumb(ui: &mut egui::Ui, p: &Palette, dev: &DeviceInfo) -> egui::Respon
         Stroke::new(2.0_f32, border.gamma_multiply(alpha)),
         egui::StrokeKind::Inside,
     );
+    if let Some(tex) = preview.filter(|_| dev.online) {
+        let inner = rect.shrink(3.0);
+        let size = tex.size_vec2();
+        let f = (inner.width() / size.x).min(inner.height() / size.y);
+        let shown = Rect::from_center_size(inner.center(), size * f);
+        egui::Image::new(tex)
+            .corner_radius(CornerRadius::same(6))
+            .paint_at(ui, shown);
+    }
     if dev.mirroring {
+        let painter = ui.painter();
+        if preview.is_some() {
+            painter.circle_filled(rect.center(), 12.0, Color32::from_black_alpha(150));
+        }
         icons::paint(
             painter,
             Rect::from_center_size(rect.center(), Vec2::splat(16.0)),

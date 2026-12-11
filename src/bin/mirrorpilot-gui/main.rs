@@ -32,6 +32,7 @@ mod icons;
 mod mark_raster;
 mod onboarding;
 mod pages;
+mod pictures;
 mod shell;
 mod theme;
 mod widgets;
@@ -209,6 +210,9 @@ struct MirrorApp {
     keymaps: KeyMaps,
     picking_key: bool,
     renaming_profile: Option<String>,
+    /// Saved pictures for "Tap picture" steps, and the cut-out window when open.
+    pictures: Vec<String>,
+    picture_cap: Option<pictures::PictureCapture>,
 }
 
 impl MirrorApp {
@@ -672,6 +676,8 @@ impl MirrorApp {
             keymaps: load_keymaps(),
             picking_key: false,
             renaming_profile: None,
+            pictures: adb_mirror::imagematch::list_pictures(),
+            picture_cap: None,
         }
     }
 
@@ -1032,6 +1038,7 @@ impl eframe::App for MirrorApp {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_events();
+        self.picture_capture_window(ctx);
 
         // Live Macro Recorder: append newly recorded actions from mirrored phone windows in real time
         if self.sync_ctrl.is_recording() {

@@ -8,8 +8,9 @@ use crate::{
     app_data_dir, atomic_write, broadcast_click_text, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized, broadcast_tap_normalized,
     broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
-    new_hidden_command, BroadcastResult,
+    new_hidden_command, screenshot_png, BroadcastResult,
 };
+use crate::imagematch::{self, Gray};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -77,6 +78,20 @@ pub enum AutomationStep {
         ms: u64,
     },
     Screenshot,
+    /// Waits for a saved picture to show on screen and taps its centre.
+    TapImage {
+        /// Name of a picture saved in the data folder's `pictures` folder.
+        image: String,
+        #[serde(default = "default_image_wait")]
+        timeout_secs: u64,
+        /// Skip cleanly instead of failing when the picture doesn't show up.
+        #[serde(default)]
+        optional: bool,
+    },
+}
+
+fn default_image_wait() -> u64 {
+    10
 }
 
 fn default_wait_timeout() -> u64 {
@@ -103,6 +118,7 @@ impl AutomationStep {
             AutomationStep::PressKey { .. } => "Press Button",
             AutomationStep::Wait { .. } => "Wait / Pause",
             AutomationStep::Screenshot => "Take Screenshot",
+            AutomationStep::TapImage { .. } => "Tap Picture",
         }
     }
 
@@ -162,6 +178,18 @@ impl AutomationStep {
                 }
             }
             AutomationStep::Screenshot => "Take Screenshot on all devices".to_string(),
+            AutomationStep::TapImage {
+                image,
+                timeout_secs,
+                optional,
+            } => {
+                let name = if image.is_empty() { "(no picture chosen)" } else { image };
+                if *optional {
+                    format!("Tap picture '{name}' if it shows within {timeout_secs}s")
+                } else {
+                    format!("Tap picture '{name}' (wait up to {timeout_secs}s)")
+                }
+            }
         }
     }
 }
@@ -419,8 +447,80 @@ fn summarize_broadcast(results: Result<Vec<BroadcastResult>, String>) -> (bool, 
     }
 }
 
+/// Looks for `image` on one phone until `timeout_secs` pass, then taps it.
+/// Returns Ok(Some(score)) when tapped, Ok(None) when it never showed up.
+fn tap_image_on(serial: &str, picture: &Gray, from_short_side: Option<u32>, timeout_secs: u64) -> Result<Option<f32>, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        let png = screenshot_png(serial)?;
+        let (screen, _) = imagematch::decode_png_gray(&png)?;
+        if let Some(f) = imagematch::find(&screen, picture, from_short_side) {
+            if f.score >= imagematch::MATCH_THRESHOLD {
+                let out = new_hidden_command(&adb)
+                    .args(["-s", serial, "shell", &format!("input tap {} {}", f.x, f.y)])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                return if out.status.success() {
+                    Ok(Some(f.score))
+                } else {
+                    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                };
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(400));
+    }
+}
+
+fn execute_tap_image(serials: &[String], image: &str, timeout_secs: u64, optional: bool) -> (bool, String) {
+    if image.trim().is_empty() {
+        return (false, "No picture chosen for this step".to_string());
+    }
+    let (picture, short_side) = match imagematch::load_picture(image) {
+        Ok(p) => p,
+        Err(e) => return (false, e),
+    };
+    let results: Vec<Result<Option<f32>, String>> = thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|serial| {
+                let picture = &picture;
+                scope.spawn(move || tap_image_on(serial, picture, short_side, timeout_secs))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("crashed".to_string())))
+            .collect()
+    });
+    let total = serials.len();
+    let tapped = results.iter().filter(|r| matches!(r, Ok(Some(_)))).count();
+    let missing = results.iter().filter(|r| matches!(r, Ok(None))).count();
+    let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+    let ok = errors.is_empty() && (optional || missing == 0);
+    let mut msg = format!("Tapped '{image}' on {tapped}/{total} device(s)");
+    if missing > 0 {
+        msg.push_str(&format!(
+            "; not seen on {missing}{}",
+            if optional { " (skipped)" } else { "" }
+        ));
+    }
+    if let Some(e) = errors.first() {
+        msg.push_str(&format!("; {e}"));
+    }
+    (ok, msg)
+}
+
 pub fn execute_step(serials: &[String], step: &AutomationStep) -> (bool, String) {
     match step {
+        AutomationStep::TapImage {
+            image,
+            timeout_secs,
+            optional,
+        } => execute_tap_image(serials, image, *timeout_secs, *optional),
         AutomationStep::Unlock { pin } => {
             let opt_pin = if pin.trim().is_empty() {
                 None

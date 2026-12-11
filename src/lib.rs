@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod brand;
+pub mod imagematch;
 pub mod keymap;
 pub mod automation;
 pub mod mcp;
@@ -1747,7 +1748,6 @@ pub fn default_screenshot_path(serial: &str) -> PathBuf {
 }
 
 pub fn capture_screenshot(serial: &str, out_path: Option<&Path>) -> Result<PathBuf, String> {
-    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let target = match out_path {
         Some(p) => p.to_path_buf(),
         None => default_screenshot_path(serial),
@@ -1755,7 +1755,14 @@ pub fn capture_screenshot(serial: &str, out_path: Option<&Path>) -> Result<PathB
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    let png = screenshot_png(serial)?;
+    fs::write(&target, &png).map_err(|e| format!("Failed to save screenshot: {e}"))?;
+    Ok(target)
+}
 
+/// The phone's screen as PNG bytes.
+pub fn screenshot_png(serial: &str) -> Result<Vec<u8>, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let out = new_hidden_command(&adb)
         .args(["-s", serial, "exec-out", "screencap", "-p"])
         .output()
@@ -1769,9 +1776,7 @@ pub fn capture_screenshot(serial: &str, out_path: Option<&Path>) -> Result<PathB
             stderr
         });
     }
-
-    fs::write(&target, &out.stdout).map_err(|e| format!("Failed to save screenshot: {e}"))?;
-    Ok(target)
+    Ok(out.stdout)
 }
 
 pub fn is_valid_png(bytes: &[u8]) -> bool {

@@ -506,6 +506,16 @@ impl MirrorApp {
             {
                 add_step = Some(AutomationStep::Screenshot);
             }
+            if Btn::secondary("Tap picture").icon(Icon::Plus).small().enabled(enabled).show(ui)
+                .on_hover_text("Wait for a button or icon to appear, then tap it. You cut the picture out of a phone screenshot.")
+                .clicked()
+            {
+                add_step = Some(AutomationStep::TapImage {
+                    image: self.pictures.first().cloned().unwrap_or_default(),
+                    timeout_secs: 10,
+                    optional: false,
+                });
+            }
 
             if let Some(first_online) = targets.first().cloned() {
                 if Btn::new(Kind::Ghost, "Load apps from phone").small().enabled(enabled).show(ui)
@@ -530,7 +540,9 @@ impl MirrorApp {
         let mut move_down: Option<usize> = None;
         let mut remove_idx: Option<usize> = None;
         let mut detect_app_for_step: Option<usize> = None;
+        let mut capture_for_step: Option<usize> = None;
         let pkgs = self.installed_packages.clone();
+        let pictures = self.pictures.clone();
 
         let step_count = self.automations[self.selected_auto_idx].steps.len();
 
@@ -591,11 +603,14 @@ impl MirrorApp {
                                     );
 
                                     ui.add_enabled_ui(!self.auto_running, |ui| {
-                                        let (chg, want_detect) =
-                                            render_step_editor(ui, idx, step, &pkgs);
+                                        let (chg, want_detect, want_capture) =
+                                            render_step_editor(ui, idx, step, &pkgs, &pictures);
                                         modified |= chg;
                                         if want_detect {
                                             detect_app_for_step = Some(idx);
+                                        }
+                                        if want_capture {
+                                            capture_for_step = Some(idx);
                                         }
                                     });
 
@@ -669,6 +684,12 @@ impl MirrorApp {
                 }
             });
 
+        if let Some(step_idx) = capture_for_step {
+            match targets.first() {
+                Some(serial) => self.start_picture_capture(step_idx, serial.clone()),
+                None => self.set_toast(false, "Connect a phone showing the button first."),
+            }
+        }
         if let Some(step_idx) = detect_app_for_step {
             if targets.is_empty() {
                 self.set_toast(
@@ -725,6 +746,7 @@ fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
         AutomationStep::Wait { .. } | AutomationStep::WaitText { .. } => {
             egui::Color32::from_rgb(251, 191, 36)
         }
+        AutomationStep::TapImage { .. } => egui::Color32::from_rgb(34, 197, 94),
         AutomationStep::PressKey { .. } | AutomationStep::Screenshot => {
             egui::Color32::from_rgb(148, 163, 184)
         }
@@ -736,9 +758,11 @@ fn render_step_editor(
     idx: usize,
     step: &mut AutomationStep,
     installed_packages: &[String],
-) -> (bool, bool) {
+    pictures: &[String],
+) -> (bool, bool, bool) {
     let mut changed = false;
     let mut want_detect_open_app = false;
+    let mut want_capture = false;
     match step {
         AutomationStep::Unlock { pin } => {
             changed |= ui
@@ -975,6 +999,39 @@ fn render_step_editor(
                     .color(theme::cur().faint),
             );
         }
+        AutomationStep::TapImage {
+            image,
+            timeout_secs,
+            optional,
+        } => {
+            let shown = if image.is_empty() { "Choose…" } else { image.as_str() };
+            egui::ComboBox::from_id_salt(("picture_cb", idx))
+                .selected_text(shown)
+                .width(130.0)
+                .show_ui(ui, |ui| {
+                    if pictures.is_empty() {
+                        ui.label("No pictures yet");
+                    }
+                    for name in pictures {
+                        changed |= ui.selectable_value(image, name.clone(), name).changed();
+                    }
+                });
+            if ui
+                .button("Cut out…")
+                .on_hover_text("Take a screenshot of the first phone and drag a box around the button")
+                .clicked()
+            {
+                want_capture = true;
+            }
+            ui.label(egui::RichText::new("wait").color(theme::cur().faint));
+            changed |= ui
+                .add(egui::DragValue::new(timeout_secs).range(1..=120).suffix(" s"))
+                .changed();
+            changed |= ui
+                .checkbox(optional, "Skip if not seen")
+                .on_hover_text("Carry on instead of stopping when the picture doesn't show up")
+                .changed();
+        }
     }
-    (changed, want_detect_open_app)
+    (changed, want_detect_open_app, want_capture)
 }

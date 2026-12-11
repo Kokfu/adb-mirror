@@ -1,0 +1,28 @@
+{
+  "always_on_top": true,
+  "stay_awake": true,
+  "turn_screen_off": true,
+  "no_audio": true,
+  "borderless": false,
+  "max_size": 1024,
+  "max_fps": 30,
+  "bit_rate": "4M",
+  "auto_mirror_on_launch": true,
+  "keyboard_uhid": true,
+  "wifi_optimize": true,
+  "auto_reconnect": false,
+  "device_aliases": {
+    "192.168.0.50:5555": "Test tablet",
+    "FAKE0001": "Test phone A"
+  },
+  "device_notes": {
+    "FAKE0001": "dpapi:01000000d08c9ddf0115d1118c7a00c04fc297eb01000000c8def0a65d285b478d3d63b9df2e423f000000000200000000001066000000010000200000006afbdbac07b15cd6bf4bc8726ccff38b8eb8d257d0d3323f54fc93ff9e46b561000000000e8000000002000020000000ca2403b3a1e7b2cb42f6dafab87b85c75d7705874a4407fe6c84f38f9de000e8100000001176c925341f1e91f681280f83b558e3400000003305be2e4f8cc5d74f3bf0e1789e7a1f19d1056a036c9aaab89ece22179ce97480a8788255474f0bc6d153f7bf6dc58a76af20f4fe5e7179ba24f04266998325",
+    "192.168.0.50:5555": "legacy plain note"
+  },
+  "saved_wifi_hosts": [
+    "192.168.0.50:5555"
+  ],
+  "extra_args": [
+    "--window-borderless"
+  ]
+}

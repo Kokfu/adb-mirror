@@ -447,9 +447,28 @@ fn resolve_target_serials(explicit: &[String]) -> Result<Vec<String>, String> {
     Ok(online)
 }
 
+/// Adds `"warnings"` (data files that couldn't be read this run) to a JSON reply. Replies
+/// without warnings are unchanged.
+fn reply(mut v: serde_json::Value) -> serde_json::Value {
+    let warnings = adb_mirror::take_data_warnings();
+    if !warnings.is_empty() {
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert(
+                "warnings".into(),
+                warnings.into_iter().map(|w| w.message).collect(),
+            );
+        }
+    }
+    v
+}
+
+fn pretty(v: serde_json::Value) -> serde_json::Result<String> {
+    serde_json::to_string_pretty(&reply(v))
+}
+
 fn print_err(json_mode: bool, msg: &str) -> ExitCode {
     if json_mode {
-        println!("{}", json!({ "ok": false, "error": msg }));
+        println!("{}", reply(json!({ "ok": false, "error": msg })));
     } else {
         eprintln!("Error: {msg}");
     }
@@ -479,6 +498,15 @@ fn parse_cli() -> Cli {
 }
 
 fn main() -> ExitCode {
+    let code = run();
+    // Warnings not already put in a --json reply go to stderr, so stdout stays parseable.
+    for w in adb_mirror::take_data_warnings() {
+        eprintln!("Warning: {}", w.message);
+    }
+    code
+}
+
+fn run() -> ExitCode {
     let cli = parse_cli();
     // Settle the Human Takeover default before any command writes profile state, so a
     // brand-new profile is recorded as "agents paused" (see agent_pause_state).
@@ -495,7 +523,7 @@ fn main() -> ExitCode {
         Commands::Gui => match launch_gui_detached() {
             Ok(()) => {
                 if cli.json {
-                    println!("{}", json!({ "ok": true, "message": "Launched GUI" }));
+                    println!("{}", reply(json!({ "ok": true, "message": "Launched GUI" })));
                 }
                 ExitCode::SUCCESS
             }
@@ -507,7 +535,7 @@ fn main() -> ExitCode {
                 if cli.json {
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&json!({ "ok": true, "devices": devices }))
+                        pretty(json!({ "ok": true, "devices": devices }))
                             .unwrap()
                     );
                 } else if devices.is_empty() {
@@ -542,7 +570,7 @@ fn main() -> ExitCode {
                 if cli.json {
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&json!({ "ok": true, "status": report }))
+                        pretty(json!({ "ok": true, "status": report }))
                             .unwrap()
                     );
                 } else {
@@ -647,7 +675,7 @@ fn main() -> ExitCode {
             if cli.json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&json!({
+                    pretty(json!({
                         "ok": !any_failed,
                         "results": results
                     }))
@@ -694,7 +722,7 @@ fn main() -> ExitCode {
             if cli.json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&json!({
+                    pretty(json!({
                         "ok": true,
                         "results": results
                     }))
@@ -721,7 +749,7 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            json!({ "ok": true, "serial": serial, "alias": saved })
+                            reply(json!({ "ok": true, "serial": serial, "alias": saved }))
                         );
                     } else if let Some(n) = saved {
                         println!("Renamed {serial} -> {n}");
@@ -744,7 +772,7 @@ fn main() -> ExitCode {
                 if cli.json {
                     println!(
                         "{}",
-                        json!({ "ok": true, "serial": serial, "note": current })
+                        reply(json!({ "ok": true, "serial": serial, "note": current }))
                     );
                 } else if let Some(n) = current {
                     println!("{n}");
@@ -759,7 +787,7 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            json!({ "ok": true, "serial": serial, "has_note": saved.is_some() })
+                            reply(json!({ "ok": true, "serial": serial, "has_note": saved.is_some() }))
                         );
                     } else if saved.is_some() {
                         println!("Saved note for {serial}");
@@ -775,7 +803,7 @@ fn main() -> ExitCode {
         Commands::Tile => match tile_mirror_windows() {
             Ok(count) => {
                 if cli.json {
-                    println!("{}", json!({ "ok": true, "tiled": count }));
+                    println!("{}", reply(json!({ "ok": true, "tiled": count })));
                 } else {
                     println!("Tiled {count} mirrored window(s).");
                 }
@@ -787,7 +815,7 @@ fn main() -> ExitCode {
         Commands::Connect { address } => match adb_connect(&address) {
             Ok(msg) => {
                 if cli.json {
-                    println!("{}", json!({ "ok": true, "message": msg }));
+                    println!("{}", reply(json!({ "ok": true, "message": msg })));
                 } else {
                     println!("{msg}");
                 }
@@ -799,7 +827,7 @@ fn main() -> ExitCode {
         Commands::Pair { address, code } => match adb_pair(&address, &code) {
             Ok(msg) => {
                 if cli.json {
-                    println!("{}", json!({ "ok": true, "message": msg }));
+                    println!("{}", reply(json!({ "ok": true, "message": msg })));
                 } else {
                     println!("{msg}");
                 }
@@ -811,7 +839,7 @@ fn main() -> ExitCode {
         Commands::Disconnect { address } => match adb_disconnect(address.as_deref()) {
             Ok(msg) => {
                 if cli.json {
-                    println!("{}", json!({ "ok": true, "message": msg }));
+                    println!("{}", reply(json!({ "ok": true, "message": msg })));
                 } else {
                     println!("{msg}");
                 }
@@ -825,7 +853,7 @@ fn main() -> ExitCode {
                 if cli.json {
                     println!(
                         "{}",
-                        json!({ "ok": true, "serial": serial, "wifi_address": target })
+                        reply(json!({ "ok": true, "serial": serial, "wifi_address": target }))
                     );
                 } else {
                     println!("Connected wirelessly at {target}");
@@ -861,11 +889,11 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            json!({
+                            reply(json!({
                                 "ok": true,
                                 "serial": resolved_serial,
                                 "path": path.display().to_string()
-                            })
+                            }))
                         );
                     } else {
                         println!("Saved screenshot to {}", path.display());
@@ -881,7 +909,7 @@ fn main() -> ExitCode {
                 if cli.json {
                     println!(
                         "{}",
-                        json!({ "ok": true, "path": path.display().to_string() })
+                        reply(json!({ "ok": true, "path": path.display().to_string() }))
                     );
                 } else {
                     println!("Opened {}", path.display());
@@ -956,7 +984,7 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            serde_json::to_string_pretty(&json!({
+                            pretty(json!({
                                 "ok": all_ok,
                                 "results": results
                             }))
@@ -995,7 +1023,7 @@ fn main() -> ExitCode {
             if cli.json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&json!({ "ok": true, "devices": rows })).unwrap()
+                    pretty(json!({ "ok": true, "devices": rows })).unwrap()
                 );
             } else {
                 for r in &rows {
@@ -1012,7 +1040,7 @@ fn main() -> ExitCode {
             if cli.json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&json!({ "ok": true, "automations": list }))
+                    pretty(json!({ "ok": true, "automations": list }))
                         .unwrap()
                 );
             } else if list.is_empty() {
@@ -1086,7 +1114,7 @@ fn main() -> ExitCode {
             if cli.json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&json!({ "ok": report.completed, "report": report }))
+                    pretty(json!({ "ok": report.completed, "report": report }))
                         .unwrap()
                 );
             } else {
@@ -1112,7 +1140,7 @@ fn main() -> ExitCode {
             if cli.json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&json!({ "ok": report.adb_found && report.scrcpy_found, "doctor": report }))
+                    pretty(json!({ "ok": report.adb_found && report.scrcpy_found, "doctor": report }))
                         .unwrap()
                 );
             } else {
@@ -1155,7 +1183,7 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            serde_json::to_string_pretty(&json!({
+                            pretty(json!({
                                 "ok": true,
                                 "serial": resolved,
                                 "count": elements.len(),
@@ -1193,7 +1221,7 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            serde_json::to_string_pretty(&json!({ "ok": all_ok, "results": results }))
+                            pretty(json!({ "ok": all_ok, "results": results }))
                                 .unwrap()
                         );
                     } else {
@@ -1218,7 +1246,7 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            serde_json::to_string_pretty(&json!({ "ok": all_ok, "results": results }))
+                            pretty(json!({ "ok": all_ok, "results": results }))
                                 .unwrap()
                         );
                     } else {
@@ -1243,7 +1271,7 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            serde_json::to_string_pretty(&json!({ "ok": all_ok, "results": results }))
+                            pretty(json!({ "ok": all_ok, "results": results }))
                                 .unwrap()
                         );
                     } else {
@@ -1272,7 +1300,7 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            serde_json::to_string_pretty(&json!({ "ok": all_ok, "results": results }))
+                            pretty(json!({ "ok": all_ok, "results": results }))
                                 .unwrap()
                         );
                     } else {
@@ -1300,7 +1328,7 @@ fn main() -> ExitCode {
                     if cli.json {
                         println!(
                             "{}",
-                            serde_json::to_string_pretty(&json!({ "ok": true, "serial": resolved, "logcat": text }))
+                            pretty(json!({ "ok": true, "serial": resolved, "logcat": text }))
                                 .unwrap()
                         );
                     } else {
@@ -1330,7 +1358,7 @@ fn main() -> ExitCode {
             }
             let paused = is_agent_paused();
             if cli.json {
-                println!("{}", json!({ "ok": true, "agent_paused": paused }));
+                println!("{}", reply(json!({ "ok": true, "agent_paused": paused })));
             } else {
                 println!("Agent control paused: {paused}");
             }

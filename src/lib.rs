@@ -83,7 +83,10 @@ fn default_true() -> bool {
     true
 }
 
+/// Settings saved in `config.json`. Every field has a default (from `Default`), so a file
+/// that lacks some of them (hand-edited, or written by an older version) still loads.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MirrorOptions {
     pub always_on_top: bool,
     pub stay_awake: bool,
@@ -122,6 +125,13 @@ pub struct MirrorOptions {
     /// Lock (turn off) the phone screen when its mirror window closes.
     #[serde(default)]
     pub lock_on_close: bool,
+    /// Set-aside data files whose warning the user has dismissed (file names only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed_set_aside: Vec<String>,
+    /// Saved notes that couldn't be decrypted on this Windows account, kept as stored so a
+    /// save doesn't drop them. Not shown and not used for unlocking.
+    #[serde(skip)]
+    pub locked_notes: HashMap<String, String>,
 }
 
 /// What a mirror window shows.
@@ -240,6 +250,8 @@ impl Default for MirrorOptions {
             video_source: VideoSource::Screen,
             h265: false,
             lock_on_close: false,
+            dismissed_set_aside: Vec::new(),
+            locked_notes: HashMap::new(),
         }
     }
 }
@@ -321,7 +333,15 @@ pub fn screenshots_dir() -> PathBuf {
 }
 
 pub fn open_screenshots_folder() -> Result<PathBuf, String> {
-    let dir = screenshots_dir();
+    open_folder(screenshots_dir())
+}
+
+/// Opens the data folder (settings, automations, set-aside files) in Explorer.
+pub fn open_data_folder() -> Result<PathBuf, String> {
+    open_folder(app_data_dir())
+}
+
+fn open_folder(dir: PathBuf) -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
         Command::new("explorer.exe")
@@ -499,8 +519,10 @@ fn encrypt_note_dpapi(plain: &str) -> String {
     plain.to_string()
 }
 
+/// Decrypts a saved note. `None` when it can't be decrypted (for example a profile copied
+/// from another Windows account): the caller keeps the stored text so it isn't lost.
 #[cfg(windows)]
-fn decrypt_note_dpapi(stored: &str) -> String {
+fn decrypt_note_dpapi(stored: &str) -> Option<String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -508,11 +530,9 @@ fn decrypt_note_dpapi(stored: &str) -> String {
 
     let Some(hex_part) = stored.strip_prefix("dpapi:") else {
         // Backward-compatible with existing plaintext notes
-        return stored.to_string();
+        return Some(stored.to_string());
     };
-    let Some(cipher) = hex_decode(hex_part) else {
-        return String::new();
-    };
+    let cipher = hex_decode(hex_part)?;
     let input = CRYPT_INTEGER_BLOB {
         cbData: cipher.len() as u32,
         pbData: cipher.as_ptr() as *mut u8,
@@ -535,15 +555,15 @@ fn decrypt_note_dpapi(stored: &str) -> String {
             let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
             let plain = String::from_utf8_lossy(slice).to_string();
             LocalFree(output.pbData as _);
-            return plain;
+            return Some(plain);
         }
     }
-    String::new()
+    None
 }
 
 #[cfg(not(windows))]
-fn decrypt_note_dpapi(stored: &str) -> String {
-    stored.to_string()
+fn decrypt_note_dpapi(stored: &str) -> Option<String> {
+    Some(stored.to_string())
 }
 
 pub fn sessions_path() -> PathBuf {
@@ -551,25 +571,246 @@ pub fn sessions_path() -> PathBuf {
 }
 
 pub fn load_config() -> MirrorOptions {
-    let mut cfg: MirrorOptions = fs::read_to_string(config_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    for val in cfg.device_notes.values_mut() {
-        *val = decrypt_note_dpapi(val);
+    load_config_from(&config_path())
+}
+
+/// Reads settings from `path`. A file that can't be read is moved aside (see
+/// [`read_data_file`]) and defaults are used, so the next save can't overwrite it.
+pub(crate) fn load_config_from(path: &Path) -> MirrorOptions {
+    let mut cfg = match read_data_file::<MirrorOptions>(path, "Settings", "default settings are in use") {
+        DataFile::Loaded(cfg) => cfg,
+        DataFile::Missing | DataFile::SetAside { .. } => MirrorOptions::default(),
+    };
+    let stored = std::mem::take(&mut cfg.device_notes);
+    for (serial, val) in stored {
+        match decrypt_note_dpapi(&val) {
+            Some(plain) => {
+                cfg.device_notes.insert(serial, plain);
+            }
+            None => {
+                cfg.locked_notes.insert(serial, val);
+            }
+        }
     }
     cfg
 }
 
 pub fn save_config(opts: &MirrorOptions) -> Result<(), String> {
+    save_config_to(&config_path(), opts)
+}
+
+pub(crate) fn save_config_to(path: &Path, opts: &MirrorOptions) -> Result<(), String> {
     let mut disk = opts.clone();
     for val in disk.device_notes.values_mut() {
         if !val.trim().is_empty() {
             *val = encrypt_note_dpapi(val);
         }
     }
+    // Notes this Windows account can't decrypt are written back as they were.
+    for (serial, val) in &opts.locked_notes {
+        disk.device_notes
+            .entry(serial.clone())
+            .or_insert_with(|| val.clone());
+    }
     let json = serde_json::to_string_pretty(&disk).map_err(|e| e.to_string())?;
-    atomic_write(&config_path(), json.as_bytes())
+    check_before_overwrite::<MirrorOptions>(path, "Settings")?;
+    atomic_write(path, json.as_bytes())
+}
+
+// ── Data files that can't be read ─────────────────────────────────────────────────────
+//
+// A settings or automations file that fails to load is never overwritten: it is renamed to
+// `<name>.unreadable-<UTC time>` in the same folder, the app carries on with defaults, and
+// a warning says where the old file went (GUI banner, CLI stderr and `--json` "warnings").
+
+/// Marker in the name of a data file that MirrorPilot couldn't read and kept aside.
+pub const UNREADABLE_MARK: &str = ".unreadable-";
+
+/// A data file this process couldn't read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DataWarning {
+    pub message: String,
+    /// File name it was kept under, or `None` when it couldn't be moved (it is then left
+    /// alone and saves to it are refused).
+    pub kept_as: Option<String>,
+}
+
+static DATA_WARNINGS: Mutex<Vec<DataWarning>> = Mutex::new(Vec::new());
+
+/// Takes the data-file warnings this process has collected so far.
+pub fn take_data_warnings() -> Vec<DataWarning> {
+    DATA_WARNINGS
+        .lock()
+        .map(|mut w| std::mem::take(&mut *w))
+        .unwrap_or_default()
+}
+
+/// The warnings collected so far, without taking them (tests run in parallel).
+#[cfg(test)]
+pub(crate) fn data_warnings_snapshot() -> Vec<DataWarning> {
+    DATA_WARNINGS.lock().map(|w| w.clone()).unwrap_or_default()
+}
+
+fn push_data_warning(w: DataWarning) {
+    if let Ok(mut list) = DATA_WARNINGS.lock() {
+        if !list.contains(&w) {
+            list.push(w);
+        }
+    }
+}
+
+/// Names of set-aside (unreadable) files in the data folder, oldest first.
+pub fn set_aside_data_files() -> Vec<String> {
+    set_aside_files_in(&app_data_dir())
+}
+
+#[cfg(test)]
+pub(crate) fn set_aside_data_files_in_for_tests(dir: &Path) -> Vec<String> {
+    set_aside_files_in(dir)
+}
+
+fn set_aside_files_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.contains(UNREADABLE_MARK))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort_by(|a, b| {
+        let stamp = |n: &str| n.split(UNREADABLE_MARK).nth(1).unwrap_or("").to_string();
+        stamp(a).cmp(&stamp(b)).then(a.cmp(b))
+    });
+    names
+}
+
+/// UTC time as `YYYYMMDD-HHMMSS`, for file names.
+fn file_stamp(unix: u64) -> String {
+    let days = (unix / 86_400) as i64;
+    let secs = unix % 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        secs / 3600,
+        (secs / 60) % 60,
+        secs % 60
+    )
+}
+
+/// Renames `path` to `<name>.unreadable-<UTC time>` (with `-2`, `-3`... if taken).
+fn set_aside_unreadable(path: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("bad file name")?
+        .to_string();
+    let base = format!("{name}{UNREADABLE_MARK}{}", file_stamp(now_unix()));
+    let mut dest = path.with_file_name(&base);
+    let mut n = 2;
+    while dest.exists() {
+        dest = path.with_file_name(format!("{base}-{n}"));
+        n += 1;
+    }
+    fs::rename(path, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+/// What [`read_data_file`] found.
+pub(crate) enum DataFile<T> {
+    /// No file yet (fresh profile).
+    Missing,
+    Loaded(T),
+    /// The file couldn't be read or parsed. It was moved to `kept` (or left where it was
+    /// if even that failed) and a [`DataWarning`] was recorded.
+    SetAside {
+        #[allow(dead_code)]
+        kept: Option<PathBuf>,
+    },
+}
+
+/// Reads a JSON data file, retrying briefly on I/O errors (another process may be
+/// replacing it). A file that still can't be read or parsed is moved aside, never deleted.
+pub(crate) fn read_data_file<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    what: &str,
+    fallback: &str,
+) -> DataFile<T> {
+    let mut error = String::new();
+    for attempt in 0..3 {
+        match fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
+                Ok(v) => return DataFile::Loaded(v),
+                Err(e) => {
+                    error = e.to_string();
+                    break;
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return DataFile::Missing,
+            Err(e) => {
+                error = e.to_string();
+                if attempt < 2 {
+                    thread::sleep(Duration::from_millis(40));
+                }
+            }
+        }
+    }
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let kept = set_aside_unreadable(path).ok();
+    let kept_as = kept
+        .as_ref()
+        .and_then(|k| k.file_name())
+        .map(|n| n.to_string_lossy().into_owned());
+    let message = match &kept_as {
+        Some(k) => format!(
+            "{what} file {file} couldn't be read ({error}). It was kept as {k} in the data folder, and {fallback}."
+        ),
+        None => format!(
+            "{what} file {file} couldn't be read ({error}) and couldn't be moved aside. It was left as it is, {fallback}, and changes won't be saved until it is fixed or removed."
+        ),
+    };
+    push_data_warning(DataWarning { message, kept_as });
+    DataFile::SetAside { kept }
+}
+
+/// Before replacing a data file: returns its current bytes when it is valid, `None` when
+/// there is none, and moves it aside first when it isn't valid. Refuses (Err) when an
+/// unreadable file can't be moved, so it is never overwritten.
+pub(crate) fn check_before_overwrite<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    what: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "{what} not saved: the current file couldn't be read ({e}), so it was left untouched."
+            ))
+        }
+    };
+    if serde_json::from_slice::<T>(&bytes).is_ok() {
+        return Ok(Some(bytes));
+    }
+    match read_data_file::<T>(path, what, "the new version is saved in its place") {
+        DataFile::SetAside { kept: Some(_) } | DataFile::Missing => Ok(None),
+        DataFile::Loaded(_) => Ok(Some(bytes)),
+        DataFile::SetAside { kept: None } => Err(format!(
+            "{what} not saved: the current file can't be read or moved aside, so it was left untouched."
+        )),
+    }
 }
 
 pub fn set_device_alias(serial: &str, alias: Option<&str>) -> Result<Option<String>, String> {
@@ -602,6 +843,7 @@ pub fn set_device_note(serial: &str, note: Option<&str>) -> Result<Option<String
             cfg.device_notes.remove(serial);
         }
     }
+    cfg.locked_notes.remove(serial);
     save_config(&cfg)?;
     Ok(cleaned)
 }
@@ -2991,6 +3233,174 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn data_test_dir(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!(
+            "mirrorpilot-data-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Set-aside files in `dir` (there must be exactly one) and its contents.
+    fn only_set_aside(dir: &Path) -> (String, Vec<u8>) {
+        let names = set_aside_data_files_in_for_tests(dir);
+        assert_eq!(names.len(), 1, "{names:?}");
+        let bytes = fs::read(dir.join(&names[0])).unwrap();
+        (names[0].clone(), bytes)
+    }
+
+    /// A config.json written by v0.7.0 itself (`adb-mirror rename` / `note` in an empty
+    /// profile), then edited to non-default values the v0.7.0 Settings page can set.
+    const V070_CONFIG: &str = include_str!("../tests/fixtures/v0.7.0/config.json");
+
+    #[test]
+    fn file_stamp_is_utc_date_and_time() {
+        assert_eq!(file_stamp(0), "19700101-000000");
+        assert_eq!(file_stamp(1_765_443_600), "20251211-090000");
+        assert_eq!(file_stamp(951_782_400 + 86_399), "20000229-235959");
+    }
+
+    #[test]
+    fn v070_config_loads_unchanged() {
+        let dir = data_test_dir("v070-config");
+        let path = dir.join("config.json");
+        fs::write(&path, V070_CONFIG).unwrap();
+        let cfg = load_config_from(&path);
+        assert!(set_aside_files_in(&dir).is_empty());
+        assert!(cfg.always_on_top && cfg.stay_awake && cfg.turn_screen_off && cfg.no_audio);
+        assert!(!cfg.borderless);
+        assert_eq!(cfg.max_size, Some(1024));
+        assert_eq!(cfg.max_fps, Some(30));
+        assert_eq!(cfg.bit_rate.as_deref(), Some("4M"));
+        assert!(cfg.auto_mirror_on_launch && cfg.keyboard_uhid && cfg.wifi_optimize);
+        assert!(!cfg.auto_reconnect);
+        assert_eq!(cfg.device_aliases["FAKE0001"], "Test phone A");
+        assert_eq!(cfg.device_aliases["192.168.0.50:5555"], "Test tablet");
+        assert_eq!(cfg.device_notes["192.168.0.50:5555"], "legacy plain note");
+        assert_eq!(cfg.saved_wifi_hosts, vec!["192.168.0.50:5555".to_string()]);
+        assert_eq!(cfg.extra_args, vec!["--window-borderless".to_string()]);
+        // New settings start off.
+        assert_eq!(cfg.video_source, VideoSource::Screen);
+        assert!(!cfg.h265 && !cfg.lock_on_close && !cfg.card_previews);
+
+        let original: serde_json::Value = serde_json::from_str(V070_CONFIG).unwrap();
+        let stored_pin = original["device_notes"]["FAKE0001"].as_str().unwrap();
+        // The encrypted PIN decrypts on the Windows account that wrote the fixture; anywhere
+        // else (CI) it can't, and must be kept exactly as stored instead of dropped.
+        match cfg.device_notes.get("FAKE0001") {
+            Some(pin) => assert_eq!(pin, "0000"),
+            None => assert_eq!(cfg.locked_notes["FAKE0001"], stored_pin),
+        }
+
+        // Saving again keeps every v0.7.0 value (and adds only new keys).
+        save_config_to(&path, &cfg).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (key, value) in original.as_object().unwrap() {
+            if key == "device_notes" {
+                continue;
+            }
+            assert_eq!(&saved[key], value, "{key}");
+        }
+        // Plain notes from older versions are encrypted on save (as v0.7.0 does too).
+        assert_eq!(
+            load_config_from(&path).device_notes["192.168.0.50:5555"],
+            "legacy plain note"
+        );
+        let saved_pin = saved["device_notes"]["FAKE0001"].as_str().unwrap();
+        if cfg.locked_notes.contains_key("FAKE0001") {
+            assert_eq!(saved_pin, stored_pin);
+        } else {
+            assert!(saved_pin.starts_with("dpapi:"));
+            assert_eq!(load_config_from(&path).device_notes["FAKE0001"], "0000");
+        }
+        assert!(saved.get("dismissed_set_aside").is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_config_fills_in_defaults() {
+        let dir = data_test_dir("partial-config");
+        let path = dir.join("config.json");
+        fs::write(&path, r#"{ "device_aliases": { "FAKE0001": "Desk phone" }, "no_audio": true }"#)
+            .unwrap();
+        let cfg = load_config_from(&path);
+        assert!(set_aside_files_in(&dir).is_empty());
+        assert_eq!(cfg.device_aliases["FAKE0001"], "Desk phone");
+        assert!(cfg.no_audio);
+        assert!(cfg.stay_awake && cfg.wifi_optimize && cfg.auto_reconnect);
+        assert_eq!(cfg.max_fps, Some(60));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_config_is_set_aside_not_overwritten() {
+        let dir = data_test_dir("bad-config");
+        let path = dir.join("config.json");
+        let bad: &[u8] = b"{ \"device_aliases\": { \"FAKE0001\": \"Desk phone\" ";
+        fs::write(&path, bad).unwrap();
+        let cfg = load_config_from(&path);
+        assert!(cfg.device_aliases.is_empty(), "defaults are used");
+        assert!(!path.exists(), "the damaged file was moved, not left to be overwritten");
+        let (kept, bytes) = only_set_aside(&dir);
+        assert!(kept.starts_with("config.json.unreadable-"), "{kept}");
+        assert_eq!(bytes, bad);
+        assert!(
+            data_warnings_snapshot().iter().any(|w| w.kept_as.as_deref() == Some(kept.as_str())
+                && w.message.contains("default settings are in use")),
+            "a warning names the kept file"
+        );
+
+        // The next save writes a fresh file and leaves the kept one alone.
+        save_config_to(&path, &cfg).unwrap();
+        assert!(path.exists());
+        assert_eq!(only_set_aside(&dir), (kept, bad.to_vec()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_moves_an_unreadable_config_aside_first() {
+        let dir = data_test_dir("save-over-bad");
+        let path = dir.join("config.json");
+        for bad in ["", "not json", r#"{"stay_awake":"yes"}"#] {
+            for name in set_aside_files_in(&dir) {
+                fs::remove_file(dir.join(name)).unwrap();
+            }
+            fs::write(&path, bad).unwrap();
+            save_config_to(&path, &MirrorOptions::default()).unwrap();
+            let (_, bytes) = only_set_aside(&dir);
+            assert_eq!(bytes, bad.as_bytes());
+            assert!(serde_json::from_slice::<MirrorOptions>(&fs::read(&path).unwrap()).is_ok());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undecryptable_note_is_kept_on_save() {
+        let dir = data_test_dir("locked-note");
+        let path = dir.join("config.json");
+        // Valid hex, but not a DPAPI blob for this account.
+        let stored = "dpapi:00112233";
+        fs::write(
+            &path,
+            format!(r#"{{ "device_notes": {{ "FAKE0001": "{stored}", "FAKE0002": "plain" }} }}"#),
+        )
+        .unwrap();
+        let mut cfg = load_config_from(&path);
+        if cfg!(windows) {
+            assert!(!cfg.device_notes.contains_key("FAKE0001"), "not shown or typed");
+            assert_eq!(cfg.locked_notes["FAKE0001"], stored);
+        }
+        cfg.device_aliases.insert("FAKE0002".into(), "Desk phone".into());
+        save_config_to(&path, &cfg).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["device_notes"]["FAKE0001"], stored);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn existing_profile_without_pause_file_keeps_agents_allowed() {
         let dir = pause_test_dir("existing");
@@ -3170,10 +3580,10 @@ mod tests {
     #[test]
     fn test_dpapi_note_roundtrip() {
         let enc = encrypt_note_dpapi("secret-1234");
-        let dec = decrypt_note_dpapi(&enc);
+        let dec = decrypt_note_dpapi(&enc).unwrap();
         assert_eq!(dec, "secret-1234");
         // Plaintext fallback still works for legacy configs
-        assert_eq!(decrypt_note_dpapi("legacy-pin"), "legacy-pin");
+        assert_eq!(decrypt_note_dpapi("legacy-pin").as_deref(), Some("legacy-pin"));
     }
 
     #[test]

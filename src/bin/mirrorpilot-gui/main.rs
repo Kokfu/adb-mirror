@@ -189,6 +189,10 @@ struct MirrorApp {
     agent_paused: bool,
     /// The pause file could not be read, so agents are held paused (fail closed).
     agent_pause_unreadable: bool,
+    /// Saved files that couldn't be read: set-aside file names not yet dismissed, and
+    /// messages for files that couldn't even be moved aside.
+    set_aside_files: Vec<String>,
+    unmovable_data_files: Vec<String>,
     // No-code Automations state
     automations: Vec<Automation>,
     selected_auto_idx: usize,
@@ -623,6 +627,15 @@ impl MirrorApp {
 
         let options = load_config();
         let automations = load_automations();
+        let unmovable_data_files: Vec<String> = adb_mirror::take_data_warnings()
+            .into_iter()
+            .filter(|w| w.kept_as.is_none())
+            .map(|w| w.message)
+            .collect();
+        let set_aside_files: Vec<String> = adb_mirror::set_aside_data_files()
+            .into_iter()
+            .filter(|n| !options.dismissed_set_aside.contains(n))
+            .collect();
         let mut schedule_last_run = HashMap::new();
         for a in &automations {
             if a.schedule_mins > 0 {
@@ -665,6 +678,8 @@ impl MirrorApp {
             revealed_notes: HashSet::new(),
             agent_paused: pause.is_paused(),
             agent_pause_unreadable: pause == AgentPause::Unreadable,
+            set_aside_files,
+            unmovable_data_files,
             automations,
             selected_auto_idx: 0,
             installed_packages: Vec::new(),

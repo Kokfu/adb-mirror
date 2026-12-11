@@ -166,6 +166,7 @@ impl MirrorApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         self.setup_banner(ui, &p);
+                        self.data_files_banner(ui, &p);
                         if let Some(err) = self.last_error.clone() {
                             banner(
                                 ui,
@@ -186,6 +187,64 @@ impl MirrorApp {
                         ui.add_space(12.0);
                     });
             });
+    }
+
+    /// Saved settings or automations that couldn't be read. They were kept aside (never
+    /// overwritten); this says where, until the user dismisses it.
+    fn data_files_banner(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        for msg in &self.unmovable_data_files {
+            banner(ui, p, Tone::Error, msg, None);
+            ui.add_space(10.0);
+        }
+        if self.set_aside_files.is_empty() {
+            return;
+        }
+        let what: Vec<&str> = self
+            .set_aside_files
+            .iter()
+            .map(|n| {
+                if n.starts_with("config.json") {
+                    "settings"
+                } else if n.starts_with("automations.json") {
+                    "automations"
+                } else {
+                    "files"
+                }
+            })
+            .collect();
+        let mut kinds = what;
+        kinds.sort_unstable();
+        kinds.dedup();
+        let msg = format!(
+            "MirrorPilot couldn't read your saved {} and started fresh. Nothing was deleted: \
+             the old file is kept in the data folder as {}.",
+            kinds.join(" and "),
+            self.set_aside_files.join(", ")
+        );
+        let (mut open, mut dismiss) = (false, false);
+        banner(
+            ui,
+            p,
+            Tone::Paused,
+            &msg,
+            Some(&mut |ui: &mut egui::Ui| {
+                dismiss = Btn::secondary("Dismiss").small().show(ui).clicked();
+                open = Btn::secondary("Open folder").small().show(ui).clicked();
+            }),
+        );
+        if open {
+            if let Err(e) = adb_mirror::open_data_folder() {
+                self.set_toast(false, e);
+            }
+        }
+        if dismiss {
+            let names = std::mem::take(&mut self.set_aside_files);
+            self.options.dismissed_set_aside.extend(names);
+            if let Err(e) = save_config(&self.options) {
+                self.set_toast(false, format!("Couldn't save settings: {e}"));
+            }
+        }
+        ui.add_space(12.0);
     }
 
     fn setup_banner(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -711,6 +770,7 @@ impl MirrorApp {
                 self.editing_note_serial = None;
                 match set_device_note(&serial, Some(&text)) {
                     Ok(saved) => {
+                        self.options.locked_notes.remove(&serial);
                         match &saved {
                             Some(n) => {
                                 self.options.device_notes.insert(serial.clone(), n.clone());

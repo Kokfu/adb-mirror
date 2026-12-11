@@ -4,6 +4,7 @@ use adb_mirror::automation::{
     detect_any_open_app, list_device_packages, load_automations, run_automation, save_automations,
     Automation, AutomationStep, StepExecutionReport,
 };
+use adb_mirror::keymap::{load_keymaps, save_keymaps, KeyMaps};
 use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
     acquire_single_instance_or_focus, adb_connect, adb_disconnect, adb_pair, agent_pause_state,
@@ -204,6 +205,10 @@ struct MirrorApp {
     scrcpy_ready: bool,
     /// Installed scrcpy (major, minor), when known; gates the optional Settings switches.
     scrcpy_version: Option<(u32, u32)>,
+    /// Game key profiles (keymaps.json); whether they are on lives in `sync_ctrl`.
+    keymaps: KeyMaps,
+    picking_key: bool,
+    renaming_profile: Option<String>,
 }
 
 impl MirrorApp {
@@ -664,6 +669,9 @@ impl MirrorApp {
             adb_ready: find_adb().is_some(),
             scrcpy_ready: find_scrcpy().is_some(),
             scrcpy_version: None,
+            keymaps: load_keymaps(),
+            picking_key: false,
+            renaming_profile: None,
         }
     }
 
@@ -723,6 +731,33 @@ impl MirrorApp {
             })
             .collect();
         self.sync_ctrl.update_targets(targets);
+        let windows: Vec<SyncTarget> = self
+            .devices
+            .iter()
+            .filter(|d| d.online && d.mirroring)
+            .filter_map(|d| {
+                let (w, h) = d.screen_size.unwrap_or((1080, 2340));
+                Some(SyncTarget {
+                    serial: d.serial.clone(),
+                    pid: d.mirror_pid?,
+                    width: w,
+                    height: h,
+                })
+            })
+            .collect();
+        self.sync_ctrl.update_windows(windows);
+    }
+
+    /// Saves the game keys and hands the selected profile to the keyboard hook.
+    fn keymaps_changed(&mut self) {
+        self.keymaps.ensure_profile();
+        if let Err(e) = save_keymaps(&self.keymaps) {
+            self.set_toast(false, format!("Couldn't save game keys: {e}"));
+        }
+        self.sync_ctrl.set_game_keys(
+            self.sync_ctrl.game_keys_on(),
+            self.keymaps.active_binds().to_vec(),
+        );
     }
 
     fn synced_online_serials(&self) -> Vec<String> {
@@ -1006,6 +1041,22 @@ impl eframe::App for MirrorApp {
                     auto.steps.extend(new_steps);
                 }
                 self.persist_automations();
+            }
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+
+        // Choosing a new game key: the hook reports the clicked spot and pressed key.
+        if self.picking_key {
+            if let Some(bind) = self.sync_ctrl.take_picked_key() {
+                self.picking_key = false;
+                let label = bind.label.clone();
+                self.keymaps.set_bind(bind);
+                self.keymaps_changed();
+                self.set_toast(true, format!("{label} now taps that spot."));
+            } else if self.sync_ctrl.key_pick_waiting_for_click().is_none() {
+                // Esc pressed while choosing.
+                self.picking_key = false;
+                self.sync_ctrl.cancel_key_pick();
             }
             ctx.request_repaint_after(Duration::from_millis(120));
         }

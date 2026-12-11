@@ -184,6 +184,8 @@ impl MirrorApp {
                 });
             });
             ui.add_space(12.0);
+            self.game_keys_section(ui, &p);
+            ui.add_space(12.0);
 
             // Window shortcuts.
             widgets::section(&p).show(ui, |ui| {
@@ -556,3 +558,151 @@ impl MirrorApp {
     }
 }
 
+impl MirrorApp {
+    /// Game keys: PC keys that tap a spot on the phone while its mirror window is in front.
+    fn game_keys_section(&mut self, ui: &mut egui::Ui, p: &theme::Palette) {
+        let mut changed = false;
+        widgets::section(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::heading(ui, "Game keys");
+            widgets::muted(ui, "Press a PC key to tap a spot on the phone while its mirror window is in front. Keys you haven't set keep working as usual; Ctrl and Alt shortcuts are left alone. With controlling together on, the whole group follows.");
+            ui.add_space(8.0);
+
+            let mut on = self.sync_ctrl.game_keys_on();
+            if widgets::setting_row(ui, "Use game keys", "Starts off each time MirrorPilot opens, so typing is never taken over by surprise.", |ui| widgets::switch(ui, &mut on).changed()) {
+                self.sync_ctrl.set_game_keys(on, self.keymaps.active_binds().to_vec());
+            }
+            widgets::hdivider(ui);
+
+            // Key sets (one per game).
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Key set").color(p.muted));
+                if let Some(name) = self.renaming_profile.as_mut() {
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
+                    let done = r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if Btn::new(Kind::Secondary, "Done").small().show(ui).clicked() || done {
+                        let name = name.trim().to_string();
+                        if !name.is_empty() {
+                            let i = self.keymaps.active;
+                            self.keymaps.profiles[i].name = name;
+                            changed = true;
+                        }
+                        self.renaming_profile = None;
+                    }
+                } else {
+                    let names: Vec<String> = self.keymaps.profiles.iter().map(|k| k.name.clone()).collect();
+                    let mut active = self.keymaps.active;
+                    egui::ComboBox::from_id_salt("key_set")
+                        .selected_text(names.get(active).cloned().unwrap_or_default())
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            for (i, n) in names.iter().enumerate() {
+                                ui.selectable_value(&mut active, i, n);
+                            }
+                        });
+                    if active != self.keymaps.active {
+                        self.keymaps.active = active;
+                        changed = true;
+                    }
+                    if Btn::new(Kind::Ghost, "Rename").small().show(ui).clicked() {
+                        self.renaming_profile = Some(names.get(active).cloned().unwrap_or_default());
+                    }
+                    if Btn::new(Kind::Ghost, "New set").small().icon(Icon::Plus).show(ui).clicked() {
+                        let n = self.keymaps.profiles.len() + 1;
+                        self.keymaps.profiles.push(adb_mirror::keymap::KeyProfile { name: format!("Game {n}"), binds: Vec::new() });
+                        self.keymaps.active = self.keymaps.profiles.len() - 1;
+                        changed = true;
+                    }
+                    if self.keymaps.profiles.len() > 1
+                        && Btn::new(Kind::Ghost, "Delete set").small().show(ui).on_hover_text("Removes this key set and its keys").clicked()
+                    {
+                        self.keymaps.profiles.remove(self.keymaps.active);
+                        self.keymaps.active = self.keymaps.active.saturating_sub(1);
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal_top(|ui| {
+                // Keys of this set.
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 200.0).max(260.0));
+                    let i = self.keymaps.active;
+                    let binds = &mut self.keymaps.profiles[i].binds;
+                    if binds.is_empty() {
+                        widgets::muted(ui, "No keys yet. Add one, then click a spot in a phone window and press the key to use.");
+                    }
+                    let mut remove: Option<usize> = None;
+                    egui::Grid::new("game_keys").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+                        for (n, b) in binds.iter_mut().enumerate() {
+                            ui.label(egui::RichText::new(&b.label).monospace().strong().color(p.text));
+                            ui.label(egui::RichText::new(format!("taps {:.0}% across, {:.0}% down", b.nx * 100.0, b.ny * 100.0)).color(p.muted));
+                            ui.horizontal(|ui| {
+                                if widgets::select_box(ui, b.hold, "Keep the finger down while the key is held (movement, charging)").clicked() {
+                                    b.hold = !b.hold;
+                                    changed = true;
+                                }
+                                ui.label(egui::RichText::new("Hold").color(p.muted));
+                            });
+                            if widgets::icon_button(ui, Icon::Close, "Remove this key").clicked() {
+                                remove = Some(n);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    if let Some(n) = remove {
+                        binds.remove(n);
+                        changed = true;
+                    }
+                    ui.add_space(8.0);
+                    let any_window = self.devices.iter().any(|d| d.online && d.mirroring);
+                    if self.picking_key {
+                        ui.horizontal(|ui| {
+                            let msg = match self.sync_ctrl.key_pick_waiting_for_click() {
+                                Some(false) => "Now press the key to use. Esc cancels.",
+                                _ => "Click the spot in a phone window. Esc cancels.",
+                            };
+                            widgets::pill(ui, Tone::Live, msg);
+                            if Btn::new(Kind::Ghost, "Cancel").small().show(ui).clicked() {
+                                self.picking_key = false;
+                                self.sync_ctrl.cancel_key_pick();
+                            }
+                        });
+                    } else if Btn::new(Kind::Secondary, "Add key")
+                        .icon(Icon::Plus)
+                        .enabled(any_window)
+                        .show(ui)
+                        .on_disabled_hover_text("Open a phone's mirror first")
+                        .clicked()
+                    {
+                        self.push_sync_targets();
+                        self.picking_key = true;
+                        self.sync_ctrl.start_key_pick();
+                    }
+                });
+                key_preview(ui, p, self.keymaps.active_binds());
+            });
+        });
+        if changed {
+            self.keymaps_changed();
+        }
+    }
+}
+
+/// A small phone outline with each key drawn where it taps.
+fn key_preview(ui: &mut egui::Ui, p: &theme::Palette, binds: &[adb_mirror::keymap::KeyBind]) {
+    let landscape = binds.iter().filter(|b| b.landscape).count() * 2 > binds.len();
+    let size = if landscape { egui::vec2(190.0, 92.0) } else { egui::vec2(92.0, 190.0) };
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(rect.expand(2.0));
+    painter.rect(rect, egui::CornerRadius::same(10), p.sunken, egui::Stroke::new(1.5_f32, p.border_strong), egui::StrokeKind::Inside);
+    let inner = rect.shrink(6.0);
+    for b in binds {
+        let c = egui::pos2(inner.left() + b.nx * inner.width(), inner.top() + b.ny * inner.height());
+        painter.circle_filled(c, 9.0, if b.hold { p.amber_tint } else { p.accent_tint });
+        painter.circle_stroke(c, 9.0, egui::Stroke::new(1.0_f32, if b.hold { p.amber } else { p.accent }));
+        let short: String = b.label.chars().take(3).collect();
+        painter.text(c, egui::Align2::CENTER_CENTER, short, egui::FontId::proportional(9.0), p.text);
+    }
+}

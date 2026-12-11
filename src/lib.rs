@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod brand;
+pub mod keymap;
 pub mod automation;
 pub mod mcp;
 pub mod sync;
@@ -628,7 +629,7 @@ pub fn forget_wifi_host(addr: &str) {
     let _ = save_config(&cfg);
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;

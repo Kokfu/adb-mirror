@@ -11,6 +11,7 @@
 #[cfg(windows)]
 mod imp {
     use crate::automation::AutomationStep;
+    use crate::keymap::KeyBind;
     use crate::{escape_adb_input_text, find_adb, map_normalized_coords, new_hidden_command};
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
@@ -26,14 +27,15 @@ mod imp {
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU,
+        GetAsyncKeyState, GetKeyNameTextW, MapVirtualKeyW, MAPVK_VK_TO_VSC, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU,
         VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
         PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, HHOOK,
-        KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+        KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP,
+        WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
     const SENTINEL: &str = "__ADB_MIRROR_SYNC_DONE__";
@@ -106,6 +108,39 @@ mod imp {
         },
         Key(String),
         Text(String),
+        /// A game key: tap, or press / release for keys held down.
+        Touch {
+            width: u32,
+            height: u32,
+            nx: f32,
+            ny: f32,
+            landscape: bool,
+            phase: TouchPhase,
+        },
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum TouchPhase {
+        Tap,
+        Down,
+        Up,
+    }
+
+    /// Choosing a spot and key for a new game key.
+    #[derive(Debug, Clone)]
+    enum Pick {
+        Idle,
+        WaitClick,
+        WaitKey { nx: f32, ny: f32, landscape: bool },
+        Done(KeyBind),
+    }
+
+    /// A game key currently held down, remembered so its release reaches the same phone even
+    /// if another window came to the front meanwhile.
+    struct HeldKey {
+        targets: Vec<SyncTarget>,
+        bind: KeyBind,
+        landscape: bool,
     }
 
     struct DragState {
@@ -131,6 +166,17 @@ mod imp {
         recording: AtomicBool,
         hook_thread_id: AtomicU32,
         synced_actions: AtomicU64,
+        /// Every mirrored phone (Group Control's `targets` leaves some out); used by game keys.
+        windows: Mutex<Vec<SyncTarget>>,
+        game_keys_on: AtomicBool,
+        keybinds: Mutex<Vec<KeyBind>>,
+        held_keys: Mutex<HashMap<u16, HeldKey>>,
+        picking: AtomicBool,
+        pick: Mutex<Pick>,
+        swallow_lbutton_up: AtomicBool,
+        /// One input connection per phone, shared by Group Control and game keys (two
+        /// `monkey --port` sessions on one phone would knock each other out).
+        workers: Mutex<HashMap<String, Sender<DeviceJob>>>,
     }
 
     fn global_state() -> &'static GlobalSyncState {
@@ -147,12 +193,57 @@ mod imp {
             recording: AtomicBool::new(false),
             hook_thread_id: AtomicU32::new(0),
             synced_actions: AtomicU64::new(0),
+            windows: Mutex::new(Vec::new()),
+            game_keys_on: AtomicBool::new(false),
+            keybinds: Mutex::new(Vec::new()),
+            held_keys: Mutex::new(HashMap::new()),
+            picking: AtomicBool::new(false),
+            pick: Mutex::new(Pick::Idle),
+            swallow_lbutton_up: AtomicBool::new(false),
+            workers: Mutex::new(HashMap::new()),
         })
     }
 
     fn hooks_should_run() -> bool {
         let s = global_state();
-        s.enabled.load(Ordering::Relaxed) || s.recording.load(Ordering::Relaxed)
+        s.enabled.load(Ordering::Relaxed)
+            || s.recording.load(Ordering::Relaxed)
+            || s.game_keys_on.load(Ordering::Relaxed)
+            || s.picking.load(Ordering::Relaxed)
+    }
+
+    /// Queues `job` on the phone's input worker, starting the worker on first use.
+    fn send_job(serial: &str, job: DeviceJob) {
+        let Ok(mut workers) = global_state().workers.lock() else {
+            return;
+        };
+        let tx = workers.entry(serial.to_string()).or_insert_with(|| {
+            let (dtx, drx) = mpsc::channel::<DeviceJob>();
+            let serial_clone = serial.to_string();
+            thread::spawn(move || run_device_worker(serial_clone, drx));
+            dtx
+        });
+        if tx.send(job.clone()).is_err() {
+            // The worker ended (its phone went away); start a fresh one next time.
+            workers.remove(serial);
+        }
+    }
+
+    /// Ends input workers for phones that are no longer mirrored, or all of them when
+    /// neither Group Control nor game keys need them.
+    fn prune_workers() {
+        let s = global_state();
+        let keep_any = s.enabled.load(Ordering::Relaxed) || s.game_keys_on.load(Ordering::Relaxed);
+        let mut live: Vec<String> = Vec::new();
+        if let Ok(t) = s.targets.lock() {
+            live.extend(t.iter().map(|t| t.serial.clone()));
+        }
+        if let Ok(w) = s.windows.lock() {
+            live.extend(w.iter().map(|t| t.serial.clone()));
+        }
+        if let Ok(mut workers) = s.workers.lock() {
+            workers.retain(|serial, _| keep_any && live.contains(serial));
+        }
     }
 
     fn record_event(ev: &SyncEvent) {
@@ -250,6 +341,35 @@ mod imp {
         guard.iter().find(|t| t.pid == pid).cloned()
     }
 
+    /// Any mirrored phone's window (not only the ones in the Group Control group).
+    fn hwnd_to_window(hwnd: HWND) -> Option<SyncTarget> {
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        if pid == 0 {
+            return None;
+        }
+        let s = global_state();
+        let found = s
+            .windows
+            .try_lock()
+            .ok()
+            .and_then(|g| g.iter().find(|t| t.pid == pid).cloned());
+        found.or_else(|| hwnd_to_target(hwnd))
+    }
+
+    /// True when the window's client area is wider than tall (phone turned sideways).
+    fn is_landscape(hwnd: HWND) -> bool {
+        unsafe {
+            let mut rect: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rect) != 0 && (rect.right - rect.left) > (rect.bottom - rect.top)
+        }
+    }
+
     /// Computes normalized `(nx, ny, landscape)` relative to the window's client rect.
     /// When `allow_outside` is false (used on press), points outside the client rect (such as the
     /// title bar) return `None`. When `allow_outside` is true (used on drag release), points that
@@ -295,6 +415,29 @@ mod imp {
     }
 
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            let msg = wparam as u32;
+            let state = global_state();
+            // Choosing a spot for a game key: the click picks the spot and never reaches the phone.
+            if msg == WM_LBUTTONUP && state.swallow_lbutton_up.swap(false, Ordering::SeqCst) {
+                return 1;
+            }
+            if msg == WM_LBUTTONDOWN && state.picking.load(Ordering::Relaxed) {
+                let ms = &*(lparam as *const MSLLHOOKSTRUCT);
+                let hwnd = WindowFromPoint(ms.pt);
+                if hwnd_to_window(hwnd).is_some() {
+                    if let Some((nx, ny, landscape)) = client_norm_coords(hwnd, ms.pt, false) {
+                        if let Ok(mut pick) = state.pick.try_lock() {
+                            if matches!(*pick, Pick::WaitClick | Pick::WaitKey { .. }) {
+                                *pick = Pick::WaitKey { nx, ny, landscape };
+                                state.swallow_lbutton_up.store(true, Ordering::SeqCst);
+                                return 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if code >= 0 && hooks_should_run() {
             let msg = wparam as u32;
             let ms = &*(lparam as *const MSLLHOOKSTRUCT);
@@ -415,7 +558,133 @@ mod imp {
         (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0
     }
 
+    /// Windows' name for a key ("W", "Space", "Left"), from its scan code.
+    unsafe fn key_label(kb: &KBDLLHOOKSTRUCT) -> String {
+        const LLKHF_EXTENDED: u32 = 0x01;
+        // Keys sent by other programs may carry no scan code; look it up from the key.
+        let scan = if kb.scanCode != 0 {
+            kb.scanCode
+        } else {
+            MapVirtualKeyW(kb.vkCode, MAPVK_VK_TO_VSC)
+        };
+        let mut lp = (scan as i32) << 16;
+        if kb.flags & LLKHF_EXTENDED != 0 {
+            lp |= 1 << 24;
+        }
+        let mut buf = [0u16; 32];
+        let n = GetKeyNameTextW(lp, buf.as_mut_ptr(), buf.len() as i32);
+        if n > 0 {
+            String::from_utf16_lossy(&buf[..n as usize])
+        } else {
+            format!("Key {}", kb.vkCode)
+        }
+    }
+
+    /// Handles a key for picking a game key or playing one. Returns true to swallow it.
+    unsafe fn game_key_event(msg: u32, kb: &KBDLLHOOKSTRUCT) -> bool {
+        let state = global_state();
+        let vk = kb.vkCode as u16;
+        let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+        if state.picking.load(Ordering::Relaxed) && down {
+            if let Ok(mut pick) = state.pick.try_lock() {
+                if vk == VK_ESCAPE {
+                    *pick = Pick::Idle;
+                    state.picking.store(false, Ordering::SeqCst);
+                    return true;
+                }
+                if let Pick::WaitKey { nx, ny, landscape } = *pick {
+                    *pick = Pick::Done(KeyBind {
+                        vk,
+                        label: key_label(kb),
+                        nx,
+                        ny,
+                        hold: false,
+                        landscape,
+                    });
+                    state.picking.store(false, Ordering::SeqCst);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if up {
+            // Release what was pressed, wherever the focus is now.
+            let held = state.held_keys.try_lock().ok().and_then(|mut h| h.remove(&vk));
+            if let Some(h) = held {
+                if h.bind.hold {
+                    for t in &h.targets {
+                        send_touch(t, &h.bind, h.landscape, TouchPhase::Up);
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+        if !down || !state.game_keys_on.load(Ordering::Relaxed) {
+            return false;
+        }
+        // Ctrl / Alt combinations stay with scrcpy (its own shortcuts).
+        if is_key_down(VK_CONTROL) || is_key_down(VK_MENU) {
+            return false;
+        }
+        let fg = GetForegroundWindow();
+        let Some(window) = hwnd_to_window(fg) else {
+            return false;
+        };
+        let bind = state
+            .keybinds
+            .try_lock()
+            .ok()
+            .and_then(|b| b.iter().find(|b| b.vk == vk).cloned());
+        let Some(bind) = bind else {
+            return false;
+        };
+        let Ok(mut held) = state.held_keys.try_lock() else {
+            return true;
+        };
+        if held.contains_key(&vk) {
+            return true; // key auto-repeat
+        }
+        // With Group Control on, the other phones in the group follow along.
+        let mut targets = vec![window.clone()];
+        if state.enabled.load(Ordering::Relaxed) {
+            if let Ok(group) = state.targets.try_lock() {
+                targets.extend(group.iter().filter(|t| t.serial != window.serial).cloned());
+            }
+        }
+        let landscape = is_landscape(fg);
+        let phase = if bind.hold { TouchPhase::Down } else { TouchPhase::Tap };
+        for t in &targets {
+            send_touch(t, &bind, landscape, phase);
+        }
+        held.insert(vk, HeldKey { targets, bind, landscape });
+        true
+    }
+
+    fn send_touch(target: &SyncTarget, bind: &KeyBind, landscape: bool, phase: TouchPhase) {
+        send_job(
+            &target.serial,
+            DeviceJob::Touch {
+                width: target.width,
+                height: target.height,
+                nx: bind.nx,
+                ny: bind.ny,
+                landscape,
+                phase,
+            },
+        );
+    }
+
     unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+            if game_key_event(wparam as u32, kb) {
+                return 1;
+            }
+        }
         if code >= 0 && wparam as u32 == WM_KEYDOWN && hooks_should_run() {
             let fg = GetForegroundWindow();
             if let Some(target) = hwnd_to_target(fg) {
@@ -839,6 +1108,28 @@ mod imp {
                         s.exec_sync(&format!("input text {}", escape_adb_input_text(txt)))
                     }
                 },
+                DeviceJob::Touch {
+                    width,
+                    height,
+                    nx,
+                    ny,
+                    landscape,
+                    phase,
+                } => {
+                    let (x, y) = map_normalized_coords(*width, *height, *nx, *ny, *landscape);
+                    match (self, phase) {
+                        (Self::Monkey(m), TouchPhase::Tap) => m.tap(x, y),
+                        (Self::Monkey(m), TouchPhase::Down) => m.send_cmd(&format!("touch down {x} {y}")),
+                        (Self::Monkey(m), TouchPhase::Up) => m.send_cmd(&format!("touch up {x} {y}")),
+                        (Self::Shell(s), TouchPhase::Tap) => s.exec_sync(&format!("input tap {x} {y}")),
+                        (Self::Shell(s), TouchPhase::Down) => {
+                            s.exec_sync(&format!("input motionevent DOWN {x} {y}"))
+                        }
+                        (Self::Shell(s), TouchPhase::Up) => {
+                            s.exec_sync(&format!("input motionevent UP {x} {y}"))
+                        }
+                    }
+                }
             }
         }
     }
@@ -885,8 +1176,6 @@ mod imp {
     }
 
     fn run_broadcaster(rx: Receiver<SyncEvent>) {
-        let mut workers: HashMap<String, Sender<DeviceJob>> = HashMap::new();
-
         while let Ok(ev) = rx.recv() {
             let targets = global_state()
                 .targets
@@ -910,9 +1199,6 @@ mod imp {
             if others.is_empty() {
                 continue;
             }
-
-            // Drop workers for devices no longer in the sync group
-            workers.retain(|s, _| others.iter().any(|t| &t.serial == s) || s == source_serial);
 
             for t in others {
                 let job = match &ev {
@@ -951,13 +1237,7 @@ mod imp {
                     SyncEvent::Text { text, .. } => DeviceJob::Text(text.clone()),
                 };
 
-                let tx = workers.entry(t.serial.clone()).or_insert_with(|| {
-                    let (dtx, drx) = mpsc::channel::<DeviceJob>();
-                    let serial_clone = t.serial.clone();
-                    thread::spawn(move || run_device_worker(serial_clone, drx));
-                    dtx
-                });
-                let _ = tx.send(job);
+                send_job(&t.serial, job);
             }
 
             global_state()
@@ -1032,6 +1312,95 @@ mod imp {
             if let Ok(mut guard) = global_state().targets.lock() {
                 *guard = targets;
             }
+            prune_workers();
+        }
+
+        /// Every mirrored phone's window, for game keys (Group Control may leave some out).
+        pub fn update_windows(&self, windows: Vec<SyncTarget>) {
+            if let Ok(mut guard) = global_state().windows.lock() {
+                *guard = windows;
+            }
+            prune_workers();
+        }
+
+        pub fn game_keys_on(&self) -> bool {
+            global_state().game_keys_on.load(Ordering::Relaxed)
+        }
+
+        /// Turns game keys on or off and sets the keys to use.
+        pub fn set_game_keys(&self, on: bool, binds: Vec<KeyBind>) {
+            let state = global_state();
+            if let Ok(mut b) = state.keybinds.lock() {
+                *b = binds;
+            }
+            if on == state.game_keys_on.load(Ordering::Relaxed) {
+                return;
+            }
+            state.game_keys_on.store(on, Ordering::SeqCst);
+            if on {
+                ensure_hook_thread_started();
+            } else {
+                // Lift any finger still down.
+                let held: Vec<HeldKey> = state
+                    .held_keys
+                    .lock()
+                    .map(|mut h| h.drain().map(|(_, v)| v).collect())
+                    .unwrap_or_default();
+                for h in held.iter().filter(|h| h.bind.hold) {
+                    for t in &h.targets {
+                        send_touch(t, &h.bind, h.landscape, TouchPhase::Up);
+                    }
+                }
+                prune_workers();
+                maybe_stop_hook_thread();
+            }
+        }
+
+        /// Starts choosing a new game key: the next click in a mirror window picks the spot,
+        /// the key pressed after it picks the key. Esc cancels.
+        pub fn start_key_pick(&self) {
+            let state = global_state();
+            if let Ok(mut p) = state.pick.lock() {
+                *p = Pick::WaitClick;
+            }
+            state.picking.store(true, Ordering::SeqCst);
+            ensure_hook_thread_started();
+        }
+
+        pub fn cancel_key_pick(&self) {
+            let state = global_state();
+            state.picking.store(false, Ordering::SeqCst);
+            if let Ok(mut p) = state.pick.lock() {
+                *p = Pick::Idle;
+            }
+            maybe_stop_hook_thread();
+        }
+
+        /// `Some(true)` while waiting for the click, `Some(false)` while waiting for the key.
+        pub fn key_pick_waiting_for_click(&self) -> Option<bool> {
+            let state = global_state();
+            if !state.picking.load(Ordering::Relaxed) {
+                return None;
+            }
+            match state.pick.try_lock().ok().as_deref() {
+                Some(Pick::WaitClick) => Some(true),
+                Some(Pick::WaitKey { .. }) => Some(false),
+                _ => Some(true),
+            }
+        }
+
+        /// The finished pick, once (spot and key chosen).
+        pub fn take_picked_key(&self) -> Option<KeyBind> {
+            let state = global_state();
+            let mut p = state.pick.try_lock().ok()?;
+            if let Pick::Done(bind) = &*p {
+                let bind = bind.clone();
+                *p = Pick::Idle;
+                drop(p);
+                maybe_stop_hook_thread();
+                return Some(bind);
+            }
+            None
         }
 
         pub fn set_recording(&self, record: bool) {
@@ -1079,6 +1448,7 @@ mod imp {
                 if let Ok(mut guard) = state.sender.lock() {
                     *guard = None;
                 }
+                prune_workers();
                 maybe_stop_hook_thread();
             }
         }
@@ -1094,6 +1464,8 @@ mod imp {
         fn drop(&mut self) {
             self.set_recording(false);
             self.set_enabled(false);
+            self.set_game_keys(false, Vec::new());
+            self.cancel_key_pick();
         }
     }
 }
@@ -1125,6 +1497,19 @@ mod imp {
             0
         }
         pub fn update_targets(&self, _targets: Vec<SyncTarget>) {}
+        pub fn update_windows(&self, _windows: Vec<SyncTarget>) {}
+        pub fn game_keys_on(&self) -> bool {
+            false
+        }
+        pub fn set_game_keys(&self, _on: bool, _binds: Vec<crate::keymap::KeyBind>) {}
+        pub fn start_key_pick(&self) {}
+        pub fn cancel_key_pick(&self) {}
+        pub fn key_pick_waiting_for_click(&self) -> Option<bool> {
+            None
+        }
+        pub fn take_picked_key(&self) -> Option<crate::keymap::KeyBind> {
+            None
+        }
         pub fn set_recording(&self, _record: bool) {}
         pub fn drain_recorded_steps(&self) -> Vec<crate::automation::AutomationStep> {
             Vec::new()

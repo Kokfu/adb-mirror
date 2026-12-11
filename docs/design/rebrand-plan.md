@@ -1,5 +1,7 @@
 # DroidPilot — Master Plan
 
+> **Historical document.** This is the planning log from the December 2026 redesign. "DroidPilot" was the working name. The product shipped as **MirrorPilot** in v0.8.0. For current usage, see the [README](../../README.md) and the [guide](../../GUIDE.md).
+
 > Living progress document for the rebrand of **ADB Mirror → DroidPilot** (working name, see [Decision D0](#d0--product-name-blocking)).
 > Branch: `feature/droidpilot-rebrand` · Base: `main @ 1546000 (v0.7.0)` · Last updated: **2026-12-11**
 >

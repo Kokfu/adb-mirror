@@ -3,7 +3,7 @@
 //!
 //! Every user-visible name, executable name, data-directory name and MCP identity is
 //! defined here so that a rename is a change to this file only. The legacy values are
-//! kept so that existing installs keep working (see `DROIDPILOT_MASTER_PLAN.md`, decision D5).
+//! kept so that existing installs keep working (see `docs/design/rebrand-plan.md`, decision D5).
 //!
 //! **Compatibility rule for the first MirrorPilot release:** the data folder
 //! (`%LOCALAPPDATA%\adb-mirror`), the screenshots folder and the GUI single-instance mutex

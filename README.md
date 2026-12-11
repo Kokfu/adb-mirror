@@ -37,7 +37,7 @@ MirrorPilot is a small native Windows app (Rust, no Electron or browser engine) 
 | 📷 **Camera and second screen** | Show a phone camera or a new virtual display instead of the screen; H.265; lock the phone when its window closes. |
 | 🤖 **AI agents, supervised** | 20 MCP tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, permission switches, phone allow-list, activity log, **Take over**. |
 | ⌨️ **Scriptable** | Every CLI command answers in JSON (`--json`) and returns cleanly when piped. |
-| 🔒 **Private and small** | No account, no telemetry. PINs encrypted with Windows DPAPI. About 6 MiB of programs and 42 MiB idle memory ([measured](#performance)). MIT, no paid tier. |
+| 🔒 **Private and small** | No account, no telemetry. PINs encrypted with Windows DPAPI. About 6.6 MiB of programs and 42 MiB idle memory ([measured](#performance)). MIT, no paid tier. |
 
 ## Contents
 
@@ -595,12 +595,13 @@ Every number says how it was measured. Raw data: [`docs/benchmarks/`](docs/bench
 
 | Metric | ADB Mirror v0.7.0 | MirrorPilot v0.8.0 | Change |
 | :--- | :---: | :---: | :---: |
-| Programs on disk | 5.96 MiB (2 files) | 6.20 MiB (4 files, incl. the two `adb-mirror` launchers) | +4.1% |
+| Programs on disk, in the published release zips (built by CI) | 6.46 MiB (2 files) | 6.62 MiB (4 files, incl. the two `adb-mirror` launchers) | +2.5% |
+| Programs on disk, local release builds used for the timings | 5.96 MiB | 6.20 MiB | +4.1% |
 | GUI idle private memory | 43.9 MiB | 42.3 MiB | −3.6% |
 | GUI idle working set (includes shared graphics pages) | 87.9 MiB | 97.0 MiB | +10% |
 | GUI start to responsive window | 302 ms | 285 ms | −5.5% |
 | CLI `--version` | 30.9 ms | 31.1 ms | +0.9% |
-| Release zip | 2.90 MiB (published) | 2.81 MiB (built locally the way CI builds it) | −3% |
+| Release zip (published) | 2.90 MiB | 2.79 MiB | −4.0% |
 
 **Real devices** (ADB Mirror v0.7.0 with scrcpy 4.1; the mirroring engine is unchanged): 3 phones mirrored over Wi-Fi (OPPO A76 720×1612 Android 13, Huawei nova 2i 1080×2340 Android 10, Xiaomi 11T 1080×2400 Android 14) used 257 MiB private memory in total: 50 MiB GUI + 187 MiB for 3 × scrcpy + 20 MiB adb. A headless `mirrorpilot run` used about 15 MiB.
 

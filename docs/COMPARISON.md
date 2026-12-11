@@ -10,7 +10,7 @@ The size of the official Windows x64 download in each project's latest GitHub re
 
 | Tool (version) | Windows x64 file | Download size per GitHub Releases API | Includes adb + scrcpy? |
 | :-- | :-- | --: | :-: |
-| **MirrorPilot** v0.8.0 | `mirrorpilot-v0.8.0-windows-x64.zip` | **2.8 MiB** (built locally the way CI builds it; the published v0.7.0 zip is 2.9 MiB) | No: install with `winget install Genymobile.scrcpy Google.PlatformTools` (the app offers a button) |
+| **MirrorPilot** v0.8.0 | `mirrorpilot-v0.8.0-windows-x64.zip` | **2.8 MiB** | No: install with `winget install Genymobile.scrcpy Google.PlatformTools` (the app offers a button) |
 | scrcpy v5.0.1 | `scrcpy-win64-v5.0.1.zip` | 10.7 MiB | Yes |
 | QtScrcpy v4.2.1 | `QtScrcpy-win-x64-v4.2.1.zip` | 30.9 MiB | Yes |
 | Escrcpy v3.3.1 | `Escrcpy-3.3.1-win-x64.zip` | 162.2 MiB | Yes |
@@ -24,8 +24,8 @@ Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure
 
 | What | Result | How |
 | :--- | :--- | :--- |
-| Programs on disk | **6.2 MiB**: GUI 3.8 MiB + CLI 1.7 MiB + 0.8 MiB for the two `adb-mirror` launchers | file sizes of the `.exe` files |
-| Release zip | 2.8 MiB | built locally with the same steps as CI |
+| Programs on disk | **6.6 MiB**: GUI 4.2 MiB + CLI 1.9 MiB + 0.5 MiB for the two `adb-mirror` launchers | file sizes of the `.exe` files in the published v0.8.0 zip (the local build used for the timings was 6.2 MiB) |
+| Release zip | 2.8 MiB | size of the published v0.8.0 release asset |
 | Memory while idle | **42 MiB** private (v0.7.0: 44 MiB) | first-run screen, no phones, 2.5 s after start |
 | Time until the window responds | **285 ms** median (v0.7.0: 302 ms) | process start → `WaitForInputIdle` |
 | Each mirrored phone | ≈ 62 MiB extra | separate `scrcpy` process; v0.7.0 measurement with 3 Wi-Fi phones and scrcpy 4.1 (257 MiB total for GUI + 3 phones + adb); scrcpy 5.0.1 uses 25–35% more, see the README |
@@ -71,7 +71,7 @@ Sources: [scrcpy README](https://github.com/Genymobile/scrcpy/blob/master/README
 
 ## Where MirrorPilot is different
 
-- **Small and native.** About 6 MiB of programs; no browser engine inside.
+- **Small and native.** About 6.6 MiB of programs; no browser engine inside.
 - **AI agents with a human in charge.** Any MCP app (Claude Desktop, Claude Code, Cursor, Codex, Antigravity) can see and control your phones. New installs start with agents paused. One click takes over. Switches limit what agents may do and on which phones, and every action is logged.
 - **Automations without code**, with a recorder and a scheduler, and the same automations available from the command line and to agents.
 - **Scriptable.** Every CLI command can print JSON for PowerShell or other tools.

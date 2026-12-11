@@ -1,6 +1,5 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
-# InstallerSha256 is a placeholder until a release zip exists: run
-#   scripts/Update-WingetManifest.ps1 -Version <x.y.z> -Zip <path to mirrorpilot-vX.Y.Z-windows-x64.zip>
+# Written by scripts/Update-WingetManifest.ps1 from the published release zip.
 PackageIdentifier: Kokfu.MirrorPilot
 PackageVersion: 0.8.0
 InstallerType: zip
@@ -18,6 +17,6 @@ NestedInstallerFiles:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Kokfu/mirrorpilot/releases/download/v0.8.0/mirrorpilot-v0.8.0-windows-x64.zip
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: 86B1042780CEA62C4982BA030DBE9042A9F5E92126ECE66BD18147D513600BE2
 ManifestType: installer
 ManifestVersion: 1.6.0

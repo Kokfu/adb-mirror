@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for reporting! Before posting, please remove anything private: phone serial numbers, IP addresses, PINs, and screenshots that show notifications or messages.
-        Security problem? Don't post it here. See [SECURITY.md](https://github.com/Kokfu/adb-mirror/blob/main/SECURITY.md).
+        Security problem? Don't post it here. See [SECURITY.md](https://github.com/Kokfu/mirrorpilot/blob/main/SECURITY.md).
   - type: textarea
     id: what
     attributes:

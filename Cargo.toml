@@ -1,8 +1,15 @@
 [package]
 name = "adb-mirror"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
-description = "Lightweight multi-device ADB screen mirroring GUI, ultra-fast Sync Control, no-code Automations, and MCP/JSON agent CLI powered by scrcpy"
+description = "MirrorPilot: see, control and automate many Android phones from Windows, with group control, no-code automations and a supervised MCP server for AI agents (powered by scrcpy)"
+license = "MIT"
+repository = "https://github.com/Kokfu/mirrorpilot"
+homepage = "https://kokfu.github.io/mirrorpilot/"
+readme = "README.md"
+keywords = ["android", "adb", "scrcpy", "mcp", "automation"]
+categories = ["command-line-utilities", "development-tools::testing"]
+publish = false
 
 [lib]
 name = "adb_mirror"

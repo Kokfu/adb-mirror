@@ -153,7 +153,7 @@ if (-not $NoUninstallEntry) {
         InstallLocation = $InstallDir
         DisplayIcon     = "$Gui,0"
         UninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`""
-        URLInfoAbout    = "https://github.com/Kokfu/adb-mirror"
+        URLInfoAbout    = "https://github.com/Kokfu/mirrorpilot"
     }
     foreach ($k in $values.Keys) { Set-ItemProperty -Path $UninstallKey -Name $k -Value $values[$k] }
     foreach ($k in "NoModify", "NoRepair") { Set-ItemProperty -Path $UninstallKey -Name $k -Value 1 -Type DWord }

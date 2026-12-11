@@ -768,7 +768,7 @@ mod tests {
 
     fn picture_step() -> AutomationStep {
         AutomationStep::TapImage {
-            image: "ok-button.png".into(),
+            image: "ok-button".into(),
             timeout_secs: 10,
             optional: false,
         }

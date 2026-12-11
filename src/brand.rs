@@ -36,7 +36,7 @@ pub const SCREENSHOTS_DIR_NAME: &str = legacy::SCREENSHOTS_DIR_NAME;
 /// `adb-mirror-gui` so the two launchers never run two cockpits at once.
 pub const GUI_MUTEX_NAME: &str = legacy::GUI_MUTEX_NAME;
 /// Repository slug (docs, `--version`, About).
-pub const REPO_URL: &str = "https://github.com/Kokfu/adb-mirror";
+pub const REPO_URL: &str = "https://github.com/Kokfu/mirrorpilot";
 
 /// Set by the deprecated `adb-mirror` launcher on the `mirrorpilot` it starts, holding the
 /// name the launcher was invoked as. Its presence means "behave exactly like `adb-mirror`".

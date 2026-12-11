@@ -6,9 +6,9 @@ PackageLocale: en-US
 Publisher: Kokfu
 PublisherUrl: https://github.com/Kokfu
 PackageName: ADB Mirror
-PackageUrl: https://github.com/Kokfu/adb-mirror
+PackageUrl: https://github.com/Kokfu/mirrorpilot
 License: MIT
-LicenseUrl: https://github.com/Kokfu/adb-mirror/blob/main/LICENSE
+LicenseUrl: https://github.com/Kokfu/mirrorpilot/blob/main/LICENSE
 ShortDescription: Lightweight native Rust multi-device ADB screen mirroring GUI, ultra-fast Sync Control, no-code Automations, and MCP/JSON agent CLI powered by scrcpy.
 Tags:
   - adb
@@ -27,7 +27,7 @@ Installers:
         PortableCommandAlias: adb-mirror
       - RelativeFilePath: adb-mirror-gui.exe
         PortableCommandAlias: adb-mirror-gui
-    InstallerUrl: https://github.com/Kokfu/adb-mirror/releases/download/v0.7.0/adb-mirror-v0.7.0-windows-x64.zip
+    InstallerUrl: https://github.com/Kokfu/mirrorpilot/releases/download/v0.7.0/adb-mirror-v0.7.0-windows-x64.zip
     InstallerSha256: DF771C6196D2058EABC45A697B2E23E86FB6417EA7472C0B5198597B35FD188E
 ManifestType: singleton
 ManifestVersion: 1.6.0
